@@ -9,8 +9,6 @@ import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.settings.*;
-import meteordevelopment.meteorclient.gui.GuiTheme;
-import meteordevelopment.meteorclient.gui.widgets.WWidget;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
@@ -36,6 +34,7 @@ import net.minecraft.nbt.NbtList;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import net.minecraft.nbt.NbtElement;
 import net.minecraft.network.packet.c2s.play.SelectMerchantTradeC2SPacket;
+import net.minecraft.registry.Registry;
 import net.minecraft.registry.RegistryKeys;
 import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.registry.tag.EnchantmentTags;
@@ -110,15 +109,13 @@ public class AutoLibrarian extends Module {
         .build()
     );
 
-    // Books settings - Using simple string setting for now (TODO: improve UI later)
-    private final Setting<String> wantedBooksString = sgBooks.add(new StringSetting.Builder()
+    // Books settings - Using proper GUI list setting
+    private final Setting<List<BookOffer>> wantedBooks = sgBooks.add(new BookOfferListSetting.Builder()
         .name("wanted-books")
-        .description("Format: minecraft:protection:4:30,minecraft:sharpness:5:35")
-        .defaultValue("minecraft:protection:4:30,minecraft:sharpness:5:35,minecraft:efficiency:5:40,minecraft:mending:1:50,minecraft:unbreaking:3:25")
+        .description("List of enchanted books to obtain.")
+        .defaultValue(createDefaultBooks())
         .build()
     );
-    
-    private List<EnchantmentEntry> wantedBooks = new ArrayList<>();
 
     // Render settings
     private final Setting<Boolean> render = sgRender.add(new BoolSetting.Builder()
@@ -178,7 +175,7 @@ public class AutoLibrarian extends Module {
     private BlockPos targetLectern = null;
     private final Set<VillagerEntity> experiencedVillagers = new HashSet<>();
     private int tickCounter = 0;
-    private EnchantmentEntry foundBook = null;
+    private BookOffer foundBook = null;
     private int foundTradeIndex = -1;
     private boolean shouldBreak = false;
     private boolean shouldPlace = false;
@@ -192,13 +189,12 @@ public class AutoLibrarian extends Module {
 
     @Override
     public void onActivate() {
-        parseWantedBooks();
-        if (wantedBooks.isEmpty()) {
-            error("No valid wanted books configured! Check format: minecraft:protection:4:30");
+        if (wantedBooks.get().isEmpty()) {
+            error("No wanted books configured! Open the module settings to add enchanted books.");
             toggle();
             return;
         }
-        
+
         currentState = State.SearchingVillager;
         targetVillager = null;
         targetLectern = null;
@@ -504,7 +500,7 @@ public class AutoLibrarian extends Module {
             int price = buyItem.getCount();
 
             // Check if this matches a wanted book
-            for (EnchantmentEntry wanted : wantedBooks) {
+            for (BookOffer wanted : wantedBooks.get()) {
                 if (wanted.matches(enchantId, level, price)) {
                     foundBook = wanted;
                     foundTradeIndex = i;
@@ -591,24 +587,27 @@ public class AutoLibrarian extends Module {
 
     private void updateWantedList() {
         if (foundBook != null && updateBooks.get() != UpdateMode.Off) {
+            List<BookOffer> books = new ArrayList<>(wantedBooks.get());
+            
             switch (updateBooks.get()) {
                 case Remove -> {
-                    wantedBooks.remove(foundBook);
-                    info("Removed " + foundBook.getDisplayName() + " from wanted list");
-                    updateWantedBooksString();
+                    books.remove(foundBook);
+                    info("Removed " + foundBook.getEnchantmentNameWithLevel() + " from wanted list");
                 }
                 case Price -> {
-                    if (foundBook.maxPrice > 1) {
-                        foundBook.maxPrice--;
-                        info("Lowered max price for " + foundBook.getDisplayName() + " to " + foundBook.maxPrice);
-                        updateWantedBooksString();
+                    if (foundBook.price() > 1) {
+                        BookOffer newOffer = new BookOffer(foundBook.id(), foundBook.level(), foundBook.price() - 1);
+                        books.remove(foundBook);
+                        books.add(newOffer);
+                        info("Lowered max price for " + foundBook.getEnchantmentNameWithLevel() + " to " + newOffer.price());
                     } else {
-                        wantedBooks.remove(foundBook);
-                        info("Removed " + foundBook.getDisplayName() + " from wanted list (price reached 1)");
-                        updateWantedBooksString();
+                        books.remove(foundBook);
+                        info("Removed " + foundBook.getEnchantmentNameWithLevel() + " from wanted list (price reached 1)");
                     }
                 }
             }
+            
+            wantedBooks.set(books);
         }
 
         currentState = State.Done;
@@ -671,47 +670,16 @@ public class AutoLibrarian extends Module {
         ClientSide
     }
 
-    private void parseWantedBooks() {
-        wantedBooks.clear();
-        String input = wantedBooksString.get();
-        if (input == null || input.isEmpty()) return;
-        
-        for (String bookStr : input.split(",")) {
-            String[] parts = bookStr.trim().split(":");
-            if (parts.length < 3) continue;
-            
-            try {
-                String id = parts.length >= 2 ? parts[0] + ":" + parts[1] : parts[0];
-                int level = Integer.parseInt(parts[parts.length - 2]);
-                int maxPrice = Integer.parseInt(parts[parts.length - 1]);
-                
-                Identifier enchantId = Identifier.tryParse(id);
-                if (enchantId != null && level >= 1 && maxPrice >= 1 && maxPrice <= 64) {
-                    // Use registry manager to get enchantment entry
-                    if (mc.getNetworkHandler() != null) {
-                        var registryManager = mc.getNetworkHandler().getRegistryManager();
-                        var enchantRegistry = registryManager.getOptional(RegistryKeys.ENCHANTMENT);
-                        if (enchantRegistry.isPresent()) {
-                            var enchant = enchantRegistry.get().getEntry(enchantId);
-                            if (enchant.isPresent()) {
-                                wantedBooks.add(new EnchantmentEntry(enchant.get(), level, maxPrice));
-                            }
-                        }
-                    }
-                }
-            } catch (NumberFormatException ignored) {}
-        }
+    private static List<BookOffer> createDefaultBooks() {
+        // Create some default books
+        return List.of(
+            new BookOffer("minecraft:protection", 4, 30),
+            new BookOffer("minecraft:sharpness", 5, 35),
+            new BookOffer("minecraft:efficiency", 5, 40),
+            new BookOffer("minecraft:mending", 1, 50),
+            new BookOffer("minecraft:unbreaking", 3, 25)
+        );
     }
-    
-    private void updateWantedBooksString() {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < wantedBooks.size(); i++) {
-            EnchantmentEntry book = wantedBooks.get(i);
-            if (i > 0) sb.append(",");
-            sb.append(book.getId()).append(":").append(book.level).append(":").append(book.maxPrice);
-        }
-        wantedBooksString.set(sb.toString());
-    }
-    
+
 
 }
