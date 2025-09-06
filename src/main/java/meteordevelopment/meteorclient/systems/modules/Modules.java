@@ -547,6 +547,7 @@ public class Modules extends System<Modules> {
         add(new NoGhostBlocks());
         add(new Nuker());
         add(new PacketMine());
+        add(new AutoLibrarian());
         add(new StashFinder());
         add(new SpawnProofer());
         add(new Timer());
