@@ -9,6 +9,7 @@ import com.google.common.collect.Ordering;
 import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.Lifecycle;
 import meteordevelopment.meteorclient.MeteorClient;
+import meteordevelopment.meteorclient.MixinPlugin;
 import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
@@ -501,6 +502,7 @@ public class Modules extends System<Modules> {
         add(new NoRender());
         add(new BlockESP());
         add(new StorageESP());
+        if (MixinPlugin.isLootrPresent) add(new LootESP());
         add(new TimeChanger());
         add(new Tracers());
         add(new Trail());
