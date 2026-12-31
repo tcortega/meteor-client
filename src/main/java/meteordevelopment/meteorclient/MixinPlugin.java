@@ -29,6 +29,7 @@ public class MixinPlugin implements IMixinConfigPlugin {
     private static boolean isLithiumPresent;
     public static boolean isIrisPresent;
     private static boolean isIndiumPresent;
+    public static boolean isLootrPresent;
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -74,6 +75,7 @@ public class MixinPlugin implements IMixinConfigPlugin {
         isLithiumPresent = FabricLoader.getInstance().isModLoaded("lithium");
         isIrisPresent = FabricLoader.getInstance().isModLoaded("iris");
         isIndiumPresent = FabricLoader.getInstance().isModLoaded("indium");
+        isLootrPresent = FabricLoader.getInstance().isModLoaded("lootr");
 
         loaded = true;
     }
@@ -87,6 +89,9 @@ public class MixinPlugin implements IMixinConfigPlugin {
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
         if (!mixinClassName.startsWith(mixinPackage)) {
             throw new RuntimeException("Mixin " + mixinClassName + " is not in the mixin package");
+        }
+        else if (mixinClassName.endsWith("LootrBlockEntityMixin")) {
+            return isLootrPresent;
         }
         else if (mixinClassName.endsWith("PlayerEntityRendererMixin")) {
             return !isOriginsPresent;
