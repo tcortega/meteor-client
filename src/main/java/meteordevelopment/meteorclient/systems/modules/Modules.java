@@ -495,6 +495,7 @@ public class Modules extends System<Modules> {
         add(new ItemHighlight());
         add(new LightOverlay());
         add(new LogoutSpots());
+        add(new LuckMarker());
         add(new Marker());
         add(new Nametags());
         add(new NoRender());
