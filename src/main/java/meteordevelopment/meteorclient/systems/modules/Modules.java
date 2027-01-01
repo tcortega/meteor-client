@@ -436,6 +436,7 @@ public class Modules extends System<Modules> {
         add(new PotionSaver());
         add(new PotionSpoof());
         add(new Reach());
+        add(new RodLock());
         add(new Rotation());
         add(new SpeedMine());
     }
