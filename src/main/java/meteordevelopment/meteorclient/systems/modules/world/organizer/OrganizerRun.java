@@ -603,7 +603,8 @@ class OrganizerRun {
             set(restore, settings.enterPortal, false);
             List<Block> avoid = new ArrayList<>(settings.blocksToAvoid.value);
             for (Block block : Registries.BLOCK) {
-                if (triggers(block)) avoid.add(block);
+                // Baritone takes a modded chest for passable, as it is not a full cube, and gets stuck on it.
+                if (triggers(block) || StorageOrganizer.isSupported(block)) avoid.add(block);
             }
             set(restore, settings.blocksToAvoid, avoid);
             restoreBaritone = () -> restore.forEach(Runnable::run);
