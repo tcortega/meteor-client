@@ -123,7 +123,7 @@ final class TrinketSwapPlan {
         return null;
     }
 
-    /** Whether the server would take this swap and neither item is one that must stay put. */
+    /** Whether the locks, slot permissions and item rules known here allow this swap. */
     static <T> boolean swappable(Inventory<T> inventory, int slot, T inSlot, int hotbar, T inHotbar) {
         int other = HOTBAR + hotbar;
 

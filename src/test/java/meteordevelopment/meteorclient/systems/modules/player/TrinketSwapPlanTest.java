@@ -77,7 +77,10 @@ class TrinketSwapPlanTest {
         slots[10] = "hook";
         refusing.add(10);
 
-        assertEquals(Problem.Blocked, plan(want(GLOVE, "hook")).problem());
+        Result<String> result = plan(want(GLOVE, "hook"));
+
+        assertEquals(Problem.Blocked, result.problem());
+        assertEquals(List.of(), result.steps());
     }
 
     private void fillHotbar(String item) {

@@ -50,6 +50,7 @@ import net.minecraft.util.Identifier;
 import net.minecraft.world.GameMode;
 import org.lwjgl.glfw.GLFW;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -101,9 +102,9 @@ public class TrinketSwap extends Module {
     private List<String> layout;
     private final Map<Integer, ItemStack> expected = new HashMap<>();
 
-    /** Slots of a click the server never answered, unreliable for as long as this handler lives. */
+    /** Slots of an unanswered click, unreliable until the server reports them or the player gets a new inventory. */
     private final Set<Integer> uncertain = new HashSet<>();
-    private ScreenHandler uncertainHandler;
+    private WeakReference<ScreenHandler> uncertainHandler;
 
     private final List<Integer> recent = new ArrayList<>();
     private int forced = -1;
@@ -119,6 +120,7 @@ public class TrinketSwap extends Module {
     @Override
     public void onDeactivate() {
         if (steps != null && Utils.canUpdate()) {
+            countAnswered();
             if (step > 0 || sent) warning("%s.", interrupted("módulo desligado"));
             rememberUnanswered();
         }
@@ -151,7 +153,7 @@ public class TrinketSwap extends Module {
         if (!pressed || !trinkets || !Utils.canUpdate() || mc.currentScreen != null || steps != null) return;
 
         String blocked = blocked();
-        if (blocked == null && !uncertain.isEmpty() && uncertainHandler == mc.player.playerScreenHandler) {
+        if (blocked == null && !uncertain.isEmpty() && uncertainHandler.get() == mc.player.playerScreenHandler) {
             blocked = "a última troca segue sem resposta, reconecte";
         }
         if (blocked != null) {
@@ -187,6 +189,8 @@ public class TrinketSwap extends Module {
 
         layout = layout(handler);
         expected.clear();
+        // Pieces already worn send no click, but must stay on until the end.
+        for (var want : wants) expected.put(want.dest(), handler.getSlot(want.dest()).getStack().copy());
         for (var planned : steps) {
             for (int slot : new int[] {planned.slot(), TrinketSwapPlan.HOTBAR + planned.hotbar()}) {
                 expected.put(slot, handler.getSlot(slot).getStack().copy());
@@ -238,15 +242,13 @@ public class TrinketSwap extends Module {
         if (noticeTicks > 0 && mc.currentScreen == null) noticeTicks--;
         if (steps == null) return;
 
-        if (sent && !unanswered()) {
-            advance();
-            return;
-        }
+        countAnswered();
 
         String blocked = mc.currentScreen != null ? "uma tela foi aberta" : blocked();
 
         if (blocked != null) stop(blocked);
         else if (!intact(mc.player.playerScreenHandler)) stop("o inventário mudou");
+        else if (step == steps.size()) finish();
         else if (!sent) send();
         else if (++waited >= TIMEOUT) stop("o servidor não confirmou");
     }
@@ -324,7 +326,9 @@ public class TrinketSwap extends Module {
         uncertain.remove(slot);
     }
 
-    private void advance() {
+    private void countAnswered() {
+        if (!sent || unanswered()) return;
+
         var done = steps.get(step);
         expected.put(done.slot(), done.slotAfter());
         expected.put(TrinketSwapPlan.HOTBAR + done.hotbar(), done.hotbarAfter());
@@ -332,8 +336,6 @@ public class TrinketSwap extends Module {
         if (done.equips()) equipped++;
         step++;
         sent = false;
-
-        if (step == steps.size()) finish();
     }
 
     private void finish() {
@@ -348,6 +350,7 @@ public class TrinketSwap extends Module {
     }
 
     private void stop(String reason) {
+        countAnswered();
         boolean nothing = step == 0 && !sent;
         String detail = interrupted(reason);
         rememberUnanswered();
@@ -364,7 +367,7 @@ public class TrinketSwap extends Module {
         uncertain.clear();
         if (!slotConfirmed) uncertain.add(steps.get(step).slot());
         if (!hotbarConfirmed) uncertain.add(TrinketSwapPlan.HOTBAR + steps.get(step).hotbar());
-        uncertainHandler = mc.player.playerScreenHandler;
+        uncertainHandler = new WeakReference<>(mc.player.playerScreenHandler);
     }
 
     private String interrupted(String reason) {
@@ -616,7 +619,7 @@ public class TrinketSwap extends Module {
         return super.fromTag(tag);
     }
 
-    /** Null for a row that is absent or holds anything this module would never save. */
+    /** Null for a row that is absent or has another mod's item, a malformed position or a repeated slot. */
     private static List<Piece> read(NbtList list) {
         List<Piece> pieces = new ArrayList<>(list.size());
         Set<String> positions = new HashSet<>();
@@ -649,10 +652,15 @@ public class TrinketSwap extends Module {
             renderer.end();
         }
 
-        // Shrinks everything when the groups and the notice don't fit between the crosshair and the status bars.
+        // Shrinks to stay between the crosshair and the status bars, or goes above the crosshair when that gets unreadable.
         double bottom = event.screenHeight - statusHeight() - 14;
         double needed = 32 + (lines.isEmpty() ? 0 : lines.size() * lineHeight + 3);
-        double scale = screenScale * Math.max(0.5, Math.min(1, (bottom - event.screenHeight / 2.0 - 8) / needed));
+        double fit = Math.min(1, (bottom - event.screenHeight / 2.0 - 8) / needed);
+        if (fit < 0.5) {
+            bottom = event.screenHeight / 2.0 - 8;
+            fit = Math.min(1, bottom / needed);
+        }
+        double scale = screenScale * fit;
 
         double box = 78 * scale, gap = 3 * scale, height = 32 * scale;
         double left = (event.screenWidth * screenScale - box * 3 - gap * 2) / 2;
