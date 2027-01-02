@@ -419,6 +419,10 @@ public class InventoryTweaks extends Module {
         return isActive() && mouseDragItemMove.get();
     }
 
+    public boolean autoDrops(Item item) {
+        return isActive() && autoDropItems.get().contains(item);
+    }
+
     public boolean armorStorage() {
         return isActive() && armorStorage.get();
     }

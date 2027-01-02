@@ -35,7 +35,7 @@ public class Font {
         STBTruetype.stbtt_InitFont(fontInfo, buffer);
 
         // Allocate STBTTPackedchar buffer
-        charData = new CharData[128];
+        charData = new CharData[224]; // Latin-1, for accented letters
         STBTTPackedchar.Buffer cdata = STBTTPackedchar.create(charData.length);
         ByteBuffer bitmap = BufferUtils.createByteBuffer(2048 * 2048);
 
@@ -83,7 +83,7 @@ public class Font {
 
         for (int i = 0; i < length; i++) {
             int cp = string.charAt(i);
-            if (cp < 32 || cp > 128) cp = 32;
+            if (cp < 32 || cp > 255) cp = 32;
             CharData c = charData[cp - 32];
 
             width += c.xAdvance;
@@ -101,7 +101,7 @@ public class Font {
 
         for (int i = 0; i < string.length(); i++) {
             int cp = string.charAt(i);
-            if (cp < 32 || cp > 128) cp = 32;
+            if (cp < 32 || cp > 255) cp = 32;
             CharData c = charData[cp - 32];
 
             mesh.quad(

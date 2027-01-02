@@ -243,6 +243,10 @@ public class HighwayBuilder extends Module {
         super(Categories.World, "highway-builder", "Automatically builds highways.");
     }
 
+    public boolean autoDrops(Item item) {
+        return isActive() && trashItems.get().contains(item);
+    }
+
     @Override
     public void onActivate() {
         dir = HorizontalDirection.get(mc.player.getYaw());
