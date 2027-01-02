@@ -499,13 +499,10 @@ class OrganizerRun {
         if (!Objects.equals(reading.mark, expected)) throw new Stop("a sinalização mudou");
     }
 
-    /** {@link #verify} for a step that clicks elsewhere: the player must also still be at the storage. */
+    /** {@link #verify}, plus the storage still in view and within reach: checked in the tick of every action. */
     private void requireTarget(Depot depot) {
         verify(depot);
-        double reach = mc.interactionManager.getReachDistance() + 1;
-        if (halves(depot).stream().noneMatch(pos -> mc.player.getEyePos().squaredDistanceTo(pos.toCenterPos()) <= reach * reach)) {
-            throw new Stop("o depósito saiu do alcance");
-        }
+        if (hit(mc.player.getEyePos(), depot) == null) throw new Stop("o depósito saiu do alcance");
     }
 
     private static boolean loaded(BlockPos pos) {
@@ -828,10 +825,7 @@ class OrganizerRun {
         boolean clicked = get(() -> {
             requireOpen();
             if (menu.getRevision() != revision || !menu.getCursorStack().isEmpty()) throw new Stop("outra pessoa mexeu no depósito");
-            if (depot != null) {
-                verify(depot);
-                if (hit(mc.player.getEyePos(), depot) == null) throw new Stop("o depósito saiu do alcance");
-            }
+            if (depot != null) requireTarget(depot);
             boolean result = click.getAsBoolean();
             // Copied now: whatever another player changes from here on must not pass for ours.
             storage.addAll(contents(slots.get()));
@@ -1265,6 +1259,7 @@ class OrganizerRun {
             }
             requireTarget(depot);
             if (mc.world.getBlockEntity(placed.pos()) != editedSign) throw new Stop("a placa nova foi trocada");
+            if (hit(mc.player.getEyePos(), placed.pos(), null) == null) throw new Stop("a placa nova saiu do alcance");
             mc.player.networkHandler.sendPacket(new UpdateSignC2SPacket(placed.pos(), true, lines[0], lines[1], lines[2], lines[3]));
         });
         boolean written = until(() -> mc.world.getBlockEntity(placed.pos()) instanceof SignBlockEntity entity
@@ -1311,7 +1306,7 @@ class OrganizerRun {
         requireEmptyCarry();
         borrow(depot, item.slot, item.stack);
         run(() -> {
-            verify(depot);
+            requireTarget(depot);
             // Just read back from the server: a frame that cost none of ours is someone else's.
             if (mc.player.getInventory().getStack(material.slot).getCount() != material.stack.getCount() - 1) {
                 throw new Stop("a moldura nova não é sua");
