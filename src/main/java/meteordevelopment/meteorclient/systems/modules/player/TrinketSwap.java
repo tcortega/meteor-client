@@ -44,6 +44,7 @@ import net.minecraft.nbt.NbtElement;
 import net.minecraft.nbt.NbtList;
 import net.minecraft.network.packet.c2s.play.ClickSlotC2SPacket;
 import net.minecraft.registry.Registries;
+import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.screen.slot.SlotActionType;
@@ -107,6 +108,9 @@ public class TrinketSwap extends Module {
     private final Set<Integer> uncertain = new HashSet<>();
     private WeakReference<ScreenHandler> uncertainHandler;
 
+    private String unseen;
+    private WeakReference<ClientPlayNetworkHandler> unseenConnection;
+
     private final List<Integer> recent = new ArrayList<>();
     private int forced = -1;
 
@@ -118,11 +122,26 @@ public class TrinketSwap extends Module {
         super(Categories.Player, "trinket-swap", "Cycles three Trinkets sets with a key. Needs Trinkets.");
     }
 
+    // Leaving the world clears the chat the warning went to, so the next connection is told again.
+    @Override
+    public void onActivate() {
+        if (unseen != null && unseenConnection.get() != mc.getNetworkHandler()) {
+            warning("%s.", unseen);
+            show(-1, unseen, true);
+        }
+
+        unseen = null;
+    }
+
     @Override
     public void onDeactivate() {
         if (steps != null && Utils.canUpdate()) {
             countAnswered();
-            if (step > 0 || sent) warning("%s.", interrupted("módulo desligado"));
+            if (step > 0 || sent) {
+                warning("%s.", interrupted("módulo desligado"));
+                unseen = interrupted("você saiu do mundo");
+                unseenConnection = new WeakReference<>(mc.getNetworkHandler());
+            }
             rememberUnanswered();
         }
 
