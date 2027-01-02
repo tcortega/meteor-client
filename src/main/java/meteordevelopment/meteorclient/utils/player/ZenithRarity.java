@@ -19,25 +19,43 @@ import net.minecraft.util.Identifier;
 import org.jetbrains.annotations.Nullable;
 
 public final class ZenithRarity {
+    public static final Identifier RARE = new Identifier("zenith", "rare");
     private static final boolean PRESENT = FabricLoader.getInstance().isModLoaded("zenith");
 
     private ZenithRarity() {}
 
+    public record Match(int order, TextColor color) {}
+
+    public static String[] ids() {
+        String[] ids = PRESENT ? Zenith.ids() : null;
+        return ids == null || ids.length == 0 ? new String[] { RARE.toString() } : ids;
+    }
+
     /** The live Zenith color for rare or better stacks, or null if the stack does not qualify. */
     public static @Nullable TextColor getColor(ItemStack stack) {
-        return PRESENT && !stack.isEmpty() ? Zenith.getColor(stack) : null;
+        Match match = get(stack, RARE);
+        return match == null ? null : match.color();
+    }
+
+    public static @Nullable Match get(ItemStack stack, Identifier minimum) {
+        return PRESENT && !stack.isEmpty() ? Zenith.get(stack, minimum) : null;
     }
 
     private static class Zenith {
-        private static final Identifier RARE = new Identifier("zenith", "rare");
-
-        static @Nullable TextColor getColor(ItemStack stack) {
+        static @Nullable String[] ids() {
             if (!Apotheosis.enableAdventure) return null;
-            LootRarity rare = RarityRegistry.INSTANCE.getValue(RARE);
-            if (rare == null) return null;
+            return RarityRegistry.INSTANCE.getValues().stream().sorted()
+                .map(rarity -> RarityRegistry.INSTANCE.getKey(rarity).toString()).toArray(String[]::new);
+        }
+
+        static @Nullable Match get(ItemStack stack, Identifier minimum) {
+            if (!Apotheosis.enableAdventure) return null;
+            LootRarity threshold = RarityRegistry.INSTANCE.getValue(minimum);
+            if (threshold == null) return null;
 
             LootRarity rarity = getRarity(stack);
-            return rarity != null && rarity.isAtLeast(rare) ? rarity.getColor() : null;
+            if (rarity == null || !rarity.isAtLeast(threshold)) return null;
+            return new Match(rarity.ordinal(), rarity.getColor());
         }
 
         private static @Nullable LootRarity getRarity(ItemStack stack) {

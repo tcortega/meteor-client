@@ -20,6 +20,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.RotationAxis;
 import net.minecraft.util.math.Vec3d;
@@ -99,9 +100,11 @@ public class RenderUtils {
         return player.squaredDistanceTo(center) <= radius * radius;
     }
 
-    public static void drawEntityBox(Render3DEvent event, Entity entity, Color sideColor, Color lineColor) {
+    public static Box drawEntityBox(Render3DEvent event, Entity entity, Color sideColor, Color lineColor) {
         Vec3d offset = entity.getLerpedPos(event.tickDelta).subtract(entity.getPos());
-        event.renderer.box(entity.getBoundingBox().offset(offset), sideColor, lineColor, ShapeMode.Both, 0);
+        Box box = entity.getBoundingBox().offset(offset);
+        event.renderer.box(box, sideColor, lineColor, ShapeMode.Both, 0);
+        return box;
     }
 
     public static void renderTickingBlock(BlockPos blockPos, Color sideColor, Color lineColor, ShapeMode shapeMode, int excludeDir, int duration, boolean fade, boolean shrink) {
