@@ -8,6 +8,7 @@ package meteordevelopment.meteorclient.mixin;
 import com.llamalad7.mixinextras.injector.ModifyReceiver;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.render.LuckMarker;
+import meteordevelopment.meteorclient.systems.modules.render.RarityMarker;
 import meteordevelopment.meteorclient.utils.tooltip.MeteorTooltipData;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
@@ -31,8 +32,12 @@ public class DrawContextMixin {
     @Inject(method = "drawItemInSlot(Lnet/minecraft/client/font/TextRenderer;Lnet/minecraft/item/ItemStack;IILjava/lang/String;)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/util/math/MatrixStack;push()V"))
     private void onDrawItemInSlot(TextRenderer renderer, ItemStack stack, int x, int y, String count, CallbackInfo ci) {
         Modules modules = Modules.get();
-        if (modules != null && modules.isActive(LuckMarker.class)) {
-            LuckMarker.draw((DrawContext) (Object) this, renderer, stack, x, y, count != null || stack.getCount() != 1);
+        if (modules == null) return;
+
+        DrawContext context = (DrawContext) (Object) this;
+        boolean marked = modules.isActive(RarityMarker.class) && RarityMarker.draw(context, stack, x, y);
+        if (modules.isActive(LuckMarker.class)) {
+            LuckMarker.draw(context, renderer, stack, x, y, count != null || stack.getCount() != 1, marked);
         }
     }
 

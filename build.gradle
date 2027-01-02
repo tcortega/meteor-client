@@ -1,5 +1,5 @@
 plugins {
-    id "fabric-loom" version "1.2-SNAPSHOT"
+    id "fabric-loom" version "1.7.4"
     id "maven-publish"
     id "com.github.johnrengelman.shadow" version "7.1.2"
 }
@@ -59,6 +59,8 @@ dependencies {
     //modCompileOnly("io.vram:canvas-fabric-mc119:1.0.+") { transitive = false } // TODO: 1.19.3
     modCompileOnly("maven.modrinth:indium:${project.indium_version}") { transitive = false }
     modCompileOnly("maven.modrinth:lootr:${project.lootr_version}") { transitive = false }
+    modCompileOnly("maven.modrinth:zenith-renewed:${project.zenith_version}") { transitive = false }
+    modCompileOnly("maven.modrinth:fakerlib:${project.fakerlib_version}") { transitive = false }
 
     // Baritone (https://github.com/MeteorDevelopment/baritone)
     modInclude "baritone:fabric:${project.minecraft_version}-SNAPSHOT"

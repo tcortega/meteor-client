@@ -1,0 +1,11 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "meteor-client:font/luck_compact.png",
+      "ascent": 4,
+      "height": 4,
+      "chars": ["0123456789.-%"]
+    }
+  ]
+}
