@@ -61,6 +61,7 @@ dependencies {
     modCompileOnly("maven.modrinth:lootr:${project.lootr_version}") { transitive = false }
     modCompileOnly("maven.modrinth:zenith-renewed:${project.zenith_version}") { transitive = false }
     modCompileOnly("maven.modrinth:fakerlib:${project.fakerlib_version}") { transitive = false }
+    modCompileOnly("maven.modrinth:trinkets:${project.trinkets_version}") { transitive = false }
 
     // Baritone (https://github.com/MeteorDevelopment/baritone)
     modInclude "baritone:fabric:${project.minecraft_version}-SNAPSHOT"

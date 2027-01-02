@@ -439,6 +439,7 @@ public class Modules extends System<Modules> {
         add(new RodLock());
         add(new Rotation());
         add(new SpeedMine());
+        add(new TrinketSwap());
     }
 
     private void initMovement() {
