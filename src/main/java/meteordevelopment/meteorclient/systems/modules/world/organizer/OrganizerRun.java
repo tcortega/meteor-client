@@ -37,6 +37,7 @@ import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.decoration.ItemFrameEntity;
+import net.minecraft.entity.mob.ShulkerEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.*;
 import net.minecraft.network.packet.c2s.play.UpdateSignC2SPacket;
@@ -710,6 +711,20 @@ class OrganizerRun {
         mc.player.setPitch((float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength())));
     }
 
+    /** The server's own rule for each storage with a lid; barrels, AE2 chests and drawers always open. */
+    private boolean lidBlocked(BlockPos pos) {
+        BlockState state = mc.world.getBlockState(pos);
+        if (state.getBlock() instanceof ChestBlock) return ChestBlock.isChestBlocked(mc.world, pos);
+        if (state.getBlock() instanceof ShulkerBoxBlock) {
+            Box lid = ShulkerEntity.calculateBoundingBox(state.get(ShulkerBoxBlock.FACING), 0, 0.5f).offset(pos).contract(1.0E-6);
+            return !mc.world.isSpaceEmpty(lid);
+        }
+        // Iron Chests are not ChestBlocks; a solid block above shuts their chests.
+        Identifier id = Registries.BLOCK.getId(state.getBlock());
+        return id.getNamespace().equals("ironchests") && id.getPath().endsWith("_chest")
+            && mc.world.getBlockState(pos.up()).isSolidBlock(mc.world, pos.up());
+    }
+
     /** Walks to a storage, opens it and waits for its full contents, which must be the ones last seen. */
     private void open(Depot depot) {
         walk(depot.pos, eye -> hit(eye, depot) != null);
@@ -718,7 +733,7 @@ class OrganizerRun {
             verify(depot);
             for (BlockPos pos : halves(depot)) {
                 // A blocked chest never answers, which would look like a late menu.
-                if (depot.block instanceof ChestBlock && ChestBlock.isChestBlocked(mc.world, pos)) throw new Skip("a tampa está bloqueada");
+                if (lidBlocked(pos)) throw new Skip("a tampa está bloqueada");
             }
 
             BlockHitResult hit = hit(mc.player.getEyePos(), depot);
