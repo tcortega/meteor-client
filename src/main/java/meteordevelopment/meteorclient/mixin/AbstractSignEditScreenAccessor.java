@@ -14,4 +14,7 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 public interface AbstractSignEditScreenAccessor {
     @Accessor("blockEntity")
     SignBlockEntity getSign();
+
+    @Accessor("front")
+    boolean isFront();
 }

@@ -77,7 +77,7 @@ class Planner {
      * @param personal stacks the player allowed to be stored
      */
     void assign(List<? extends Storage> storages, List<ItemStack> personal) {
-        assignByContents(storages);
+        assignByContents(storages, personal);
 
         while (give(storages, leftovers(storages, personal))) {}
     }
@@ -104,7 +104,7 @@ class Planner {
     }
 
     /** An unmarked storage with contents is named after them. */
-    private void assignByContents(List<? extends Storage> storages) {
+    private void assignByContents(List<? extends Storage> storages, List<ItemStack> personal) {
         record Candidate(Storage storage, String key, int weight) {}
         List<Candidate> candidates = new ArrayList<>();
 
@@ -129,10 +129,14 @@ class Planner {
         for (Candidate candidate : candidates) {
             if (candidate.storage.key != null) continue;
 
-            // A key whose stacks all have somewhere to fit does not need a second storage.
-            boolean needed = candidate.storage.slots.stream().map(Slot::getStack)
-                .anyMatch(stack -> !stack.isEmpty() && choices(stack).contains(candidate.key)
-                    && destinations(storages, stack).stream().noneMatch(storage -> room(storage.slots, stack) > 0));
+            // A key whose stacks all fit elsewhere, after everything else that is pending, needs no second storage.
+            List<ItemStack> own = candidate.storage.slots.stream().map(Slot::getStack)
+                .filter(stack -> !stack.isEmpty() && choices(stack).contains(candidate.key))
+                .toList();
+            List<ItemStack> demand = new ArrayList<>(personal);
+            demand.addAll(own);
+            boolean needed = leftovers(storages, demand).values().stream()
+                .anyMatch(left -> left.stream().anyMatch(stack -> own.stream().anyMatch(mine -> mine == stack)));
             if (needed) give(storages, candidate.storage, candidate.key);
         }
     }
@@ -148,7 +152,18 @@ class Planner {
      * A slot is only counted free once its whole stack has somewhere to go.
      */
     private Map<String, List<ItemStack>> leftovers(List<? extends Storage> storages, List<ItemStack> personal) {
-        record Pending(ItemStack stack, Storage from, int slot) {}
+        // A class, not a record: two equal stacks are two moves.
+        class Pending {
+            final ItemStack stack;
+            final Storage from;
+            final int slot;
+
+            Pending(ItemStack stack, Storage from, int slot) {
+                this.stack = stack;
+                this.from = from;
+                this.slot = slot;
+            }
+        }
         Map<Storage, List<ItemStack>> simulated = new IdentityHashMap<>();
         List<Pending> pending = new ArrayList<>();
 
@@ -162,34 +177,52 @@ class Planner {
         }
         personal.forEach(stack -> pending.add(new Pending(stack, null, 0)));
 
-        Map<String, List<ItemStack>> leftovers = new HashMap<>();
-        for (Pending move : pending) {
-            ItemStack stack = move.stack;
-            int left = stack.getCount();
-            for (Storage storage : destinations(storages, stack)) {
-                List<ItemStack> contents = simulated.get(storage);
-                for (int pass = 0; pass < 2 && left > 0; pass++) {
-                    for (int i = 0; i < contents.size() && left > 0; i++) {
-                        Slot slot = storage.slots.get(i);
-                        ItemStack there = contents.get(i);
-                        boolean fits = pass == 0 ? !there.isEmpty() && ItemStack.canCombine(there, stack) : there.isEmpty();
-                        if (!fits || !slot.canInsert(stack)) continue;
+        // A move that had no room is tried again once others have freed some.
+        Map<Pending, Integer> left = new LinkedHashMap<>();
+        pending.forEach(move -> left.put(move, move.stack.getCount()));
 
-                        int moved = Math.min(left, slot.getMaxItemCount(stack) - there.getCount());
-                        if (moved <= 0) continue;
-                        contents.set(i, stack.copyWithCount(there.getCount() + moved));
-                        left -= moved;
-                    }
-                }
-            }
-            if (left == 0) {
+        boolean progress = true;
+        while (progress) {
+            progress = false;
+            for (Iterator<Map.Entry<Pending, Integer>> iterator = left.entrySet().iterator(); iterator.hasNext();) {
+                Map.Entry<Pending, Integer> entry = iterator.next();
+                Pending move = entry.getKey();
+                int remaining = place(storages, simulated, move.stack, entry.getValue());
+                if (remaining < entry.getValue()) progress = true;
+                entry.setValue(remaining);
+                if (remaining > 0) continue;
+
                 if (move.from != null) simulated.get(move.from).set(move.slot, ItemStack.EMPTY);
-            }
-            else {
-                List<String> wanted = choices(stack);
-                if (!wanted.isEmpty()) leftovers.computeIfAbsent(wanted.get(wanted.size() - 1), key -> new ArrayList<>()).add(stack);
+                iterator.remove();
             }
         }
+
+        Map<String, List<ItemStack>> leftovers = new HashMap<>();
+        for (Pending move : left.keySet()) {
+            List<String> wanted = choices(move.stack);
+            if (!wanted.isEmpty()) leftovers.computeIfAbsent(wanted.get(wanted.size() - 1), key -> new ArrayList<>()).add(move.stack);
+        }
         return leftovers;
+    }
+
+    /** Puts up to {@code left} items of a stack into the simulated destinations. Returns how many had no room. */
+    private int place(List<? extends Storage> storages, Map<Storage, List<ItemStack>> simulated, ItemStack stack, int left) {
+        for (Storage storage : destinations(storages, stack)) {
+            List<ItemStack> contents = simulated.get(storage);
+            for (int pass = 0; pass < 2 && left > 0; pass++) {
+                for (int i = 0; i < contents.size() && left > 0; i++) {
+                    Slot slot = storage.slots.get(i);
+                    ItemStack there = contents.get(i);
+                    boolean fits = pass == 0 ? !there.isEmpty() && ItemStack.canCombine(there, stack) : there.isEmpty();
+                    if (!fits || !slot.canInsert(stack)) continue;
+
+                    int moved = Math.min(left, slot.getMaxItemCount(stack) - there.getCount());
+                    if (moved <= 0) continue;
+                    contents.set(i, stack.copyWithCount(there.getCount() + moved));
+                    left -= moved;
+                }
+            }
+        }
+        return left;
     }
 }

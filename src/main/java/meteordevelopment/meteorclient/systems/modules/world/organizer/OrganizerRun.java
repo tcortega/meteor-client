@@ -141,7 +141,9 @@ class OrganizerRun {
     private List<Slot> bagSlots = List.of();
     private Set<Integer> reserved = Set.of();
     /** The inventory slot of the backpack, or -1 for the worn one. */
-    private int bagSlot;
+    private int bagSlot = -1;
+    /** The frame this round has just placed and not filled yet, which says nothing so far. */
+    private ItemFrameEntity emptyFrame;
     private final Map<String, Integer> skipped = new LinkedHashMap<>();
     private int moved, signs;
 
@@ -172,9 +174,7 @@ class OrganizerRun {
         if (conflict != null) throw new IllegalStateException(conflict);
 
         baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
-        if (baritone.getPathingBehavior().isPathing() || baritone.getPathingControlManager().mostRecentInControl().isPresent() && baritone.getPathingControlManager().mostRecentInControl().get().isActive()) {
-            throw new IllegalStateException("o Baritone já está em uso");
-        }
+        if (baritoneBusy()) throw new IllegalStateException("o Baritone já está em uso");
 
         radius = module.radius.get();
         blocks = new HashSet<>(module.blocks.get());
@@ -230,12 +230,17 @@ class OrganizerRun {
         else {
             health = mc.player.getHealth();
             for (int i : protectedSlots) {
-                if (!same(protectedStacks.get(i), mc.player.getInventory().getStack(i))) {
+                if (!ItemStack.areEqual(protectedStacks.get(i), mc.player.getInventory().getStack(i))) {
                     stop("um item protegido mudou");
                     return;
                 }
             }
         }
+    }
+
+    private boolean baritoneBusy() {
+        return baritone.getPathingBehavior().isPathing()
+            || baritone.getPathingControlManager().mostRecentInControl().map(control -> control.isActive()).orElse(false);
     }
 
     private boolean isOwnScreen(Screen screen) {
@@ -265,9 +270,11 @@ class OrganizerRun {
     /** Takes the editor of the sign the round just placed. Any other editor is left alone, which stops the round. */
     boolean onScreen(Screen screen) {
         if (expectedSign == null || !(screen instanceof AbstractSignEditScreen)) return false;
-        SignBlockEntity sign = ((AbstractSignEditScreenAccessor) screen).getSign();
-        if (!sign.getPos().equals(expectedSign)) return false;
-        editedSign = sign;
+        AbstractSignEditScreenAccessor editor = (AbstractSignEditScreenAccessor) screen;
+        // The sign was placed facing the player, so the server asks for its front.
+        if (!editor.getSign().getPos().equals(expectedSign) || !editor.isFront()) return false;
+        editedSign = editor.getSign();
+        expectedSign = null;
         return true;
     }
 
@@ -421,11 +428,6 @@ class OrganizerRun {
     }
 
     private Reading read(Depot depot) {
-        return read(depot, null);
-    }
-
-    /** @param placed a frame this round has just placed and not filled yet, which says nothing so far */
-    private Reading read(Depot depot, ItemFrameEntity placed) {
         for (BlockPos pos : halves(depot)) {
             for (Direction direction : Direction.values()) {
                 if (!loaded(pos.offset(direction))) return new Reading("entorno não carregado", null);
@@ -455,7 +457,7 @@ class OrganizerRun {
                 read.add(back);
             }
             for (ItemFrameEntity frame : mc.world.getEntitiesByClass(ItemFrameEntity.class, new Box(pos).expand(1), frame ->
-                frame != placed && frame.getDecorationBlockPos().offset(frame.getHorizontalFacing().getOpposite()).equals(pos))) {
+                frame != emptyFrame && frame.getDecorationBlockPos().offset(frame.getHorizontalFacing().getOpposite()).equals(pos))) {
                 framed.add(frame.getHeldItemStack());
             }
         }
@@ -468,11 +470,7 @@ class OrganizerRun {
 
     /** Stops the round unless the storage is still the one read, with the mark it is expected to have. */
     private void verify(Depot depot) {
-        verify(depot, null);
-    }
-
-    private void verify(Depot depot, ItemFrameEntity placed) {
-        Reading reading = read(depot, placed);
+        Reading reading = read(depot);
         if (reading.veto != null) throw new Stop(reading.veto);
         Labels.Sign expected = depot.marked ? new Labels.Sign(depot.key, depot.ordinal) : null;
         if (!Objects.equals(reading.mark, expected)) throw new Stop("a sinalização mudou");
@@ -556,6 +554,7 @@ class OrganizerRun {
                 if (loaded(feet) && standable(feet) && worksFrom(feet, sees)) goals.add(new GoalBlock(feet.toImmutable()));
             }
             if (goals.isEmpty()) throw new Skip("sem lugar seguro de onde alcançar");
+            if (baritoneBusy()) throw new Stop("o Baritone já está em uso");
 
             Settings settings = BaritoneAPI.getSettings();
             List<Runnable> restore = new ArrayList<>();
@@ -640,6 +639,11 @@ class OrganizerRun {
 
     // Menus
 
+    private BlockHitResult hit(Vec3d eye, Depot depot) {
+        BlockHitResult hit = hit(eye, depot.pos, null);
+        return hit != null || depot.other == null ? hit : hit(eye, depot.other, null);
+    }
+
     private void requireEmptyCarry() {
         run(() -> {
             if (!mc.player.getInventory().getStack(carry).isEmpty()) throw new Stop("a vaga de transporte foi ocupada");
@@ -676,9 +680,10 @@ class OrganizerRun {
         mc.player.setPitch((float) -Math.toDegrees(Math.atan2(delta.y, delta.horizontalLength())));
     }
 
-    /** Walks to a storage, opens it and waits for its full contents. */
+    /** Walks to a storage, opens it and waits for its full contents, which must be the ones last seen. */
     private void open(Depot depot) {
-        walk(depot.pos, eye -> hit(eye, depot.pos, null) != null || depot.other != null && hit(eye, depot.other, null) != null);
+        walk(depot.pos, eye -> hit(eye, depot) != null);
+        List<ItemStack> known = new ArrayList<>();
         run(() -> {
             verify(depot);
             for (BlockPos pos : halves(depot)) {
@@ -686,23 +691,29 @@ class OrganizerRun {
                 if (depot.block instanceof ChestBlock && ChestBlock.isChestBlocked(mc.world, pos)) throw new Skip("a tampa está bloqueada");
             }
 
-            BlockHitResult hit = hit(mc.player.getEyePos(), depot.pos, null);
-            if (hit == null && depot.other != null) hit = hit(mc.player.getEyePos(), depot.other, null);
+            BlockHitResult hit = hit(mc.player.getEyePos(), depot);
             if (hit == null) throw new Skip("sem visão do depósito");
             if (mc.player.isSneaking()) throw new Stop("você está agachado");
 
+            known.addAll(contents(depot.slots));
             look(hit.getPos());
             expectMenu();
-            BlockHitResult click = hit;
-            withHand(emptyHandSlot(), () -> mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, click));
+            withHand(emptyHandSlot(), () -> mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit));
         });
-        awaitMenu();
+        awaitMenu(handler -> isMenuOf(depot, handler, storageSlots(handler).size()));
 
         run(() -> {
-            List<Slot> slots = menu.slots.stream().filter(slot -> slot.inventory != mc.player.getInventory()).toList();
-            if (!isMenuOf(depot, menu, slots.size())) throw new Stop("menu desconhecido");
-            depot.slots = slots;
+            depot.slots = storageSlots(menu);
+            if (!known.isEmpty()) requireUnchanged(known, depot.slots);
         });
+    }
+
+    private static List<Slot> storageSlots(ScreenHandler handler) {
+        return handler.slots.stream().filter(slot -> slot.inventory != mc.player.getInventory()).toList();
+    }
+
+    private static void requireUnchanged(List<ItemStack> known, List<Slot> slots) {
+        if (!same(known, contents(slots))) throw new Stop("outra pessoa mexeu no depósito");
     }
 
     private static boolean isMenuOf(Depot depot, ScreenHandler handler, int size) {
@@ -719,11 +730,15 @@ class OrganizerRun {
         syncedId = -1;
     }
 
-    /** A menu that does not arrive in time could still arrive later, so the round ends there. */
-    private void awaitMenu() {
+    /**
+     * Takes the menu that answers, only if it is the one asked for: any other is left as it is. One that does
+     * not arrive in time could still arrive later, so the round ends there.
+     */
+    private void awaitMenu(Predicate<ScreenHandler> expected) {
         boolean opened = until(() -> {
             ScreenHandler handler = mc.player.currentScreenHandler;
             if (handler == mc.player.playerScreenHandler || handler.syncId != syncedId) return false;
+            if (!expected.test(handler)) throw new Stop("abriu um menu inesperado");
             menu = handler;
             awaitingMenu = false;
             return true;
@@ -757,54 +772,46 @@ class OrganizerRun {
         return stacks;
     }
 
-    /** Equal stacks. A backpack rewrites its own data when opened, so only its kind and count matter. */
-    private static boolean same(ItemStack a, ItemStack b) {
-        if (ModCompat.isBackpack(a)) return a.getItem() == b.getItem() && a.getCount() == b.getCount();
-        return ItemStack.areEqual(a, b);
-    }
-
     private static boolean same(List<ItemStack> a, List<ItemStack> b) {
         if (a.size() != b.size()) return false;
         for (int i = 0; i < a.size(); i++) {
-            if (!same(a.get(i), b.get(i))) return false;
+            if (!ItemStack.areEqual(a.get(i), b.get(i))) return false;
         }
         return true;
     }
 
     /**
-     * One click in a storage or backpack menu. It is opened and compared with what was last read, clicked
-     * in the same tick as the last checks, then read again: the server confirms nothing else.
+     * One click in a storage or backpack menu. It is opened, clicked in the same tick as the last checks of
+     * the block, its marks, the view and the menu, then read again: the server confirms nothing else.
      *
-     * @param open  opens the menu
-     * @param slots the storage slots of the open menu, or as last read
-     * @param click checks the move and clicks; returns the player slots it touches, none when it did not click
+     * @param depot the storage clicked in, or null for the backpack
+     * @param click checks the move and clicks; returns false when it did not click
      */
-    private void act(Runnable open, Supplier<List<Slot>> slots, Supplier<int[]> click) {
-        List<ItemStack> before = get(() -> contents(slots.get()));
+    private void act(Runnable open, Depot depot, BooleanSupplier click) {
         open.run();
 
-        List<ItemStack> predicted = new ArrayList<>();
         List<ItemStack> inventory = new ArrayList<>();
-        int[] touched = get(() -> {
+        boolean clicked = get(() -> {
             requireOpen();
-            if (menu.getRevision() != revision || !menu.getCursorStack().isEmpty() || !same(before, contents(slots.get()))) {
-                throw new Stop("outra pessoa mexeu no depósito");
+            if (menu.getRevision() != revision || !menu.getCursorStack().isEmpty()) throw new Stop("outra pessoa mexeu no depósito");
+            if (depot != null) {
+                verify(depot);
+                if (hit(mc.player.getEyePos(), depot) == null) throw new Stop("o depósito saiu do alcance");
             }
-            int[] result = click.get();
-            predicted.addAll(contents(slots.get()));
+            boolean result = click.getAsBoolean();
             inventory.addAll(inventory());
             return result;
         });
         waitTicks(2);
         close();
-        if (touched.length == 0) return;
-
-        confirm(open, slots, predicted, inventory, touched);
-        close();
+        if (clicked) confirm(open, inventory);
     }
 
-    /** Opens again and stops the round unless the server holds exactly what was expected. */
-    private void confirm(Runnable open, Supplier<List<Slot>> slots, List<ItemStack> expected, List<ItemStack> inventory, int[] touched) {
+    /**
+     * Opens again and stops the round unless the server holds exactly what was expected. Opening compares
+     * the storage with what it held before closing, so only the inventory is left to compare here.
+     */
+    private void confirm(Runnable open, List<ItemStack> expected) {
         try {
             open.run();
         } catch (Skip e) {
@@ -812,14 +819,13 @@ class OrganizerRun {
         }
         run(() -> {
             List<ItemStack> now = inventory();
-            boolean confirmed = expected == null || same(expected, contents(slots.get()));
-            for (int i : touched) confirmed &= same(inventory.get(i), now.get(i));
-            // The rest of the inventory must keep its items, whatever their own data does.
             for (int i = 0; i < now.size(); i++) {
-                confirmed &= inventory.get(i).getItem() == now.get(i).getItem() && inventory.get(i).getCount() == now.get(i).getCount();
+                // Only the backpack the round opens may have rewritten its own data.
+                boolean same = i == bagSlot ? ModCompat.isSameBackpack(expected.get(i), now.get(i)) : ItemStack.areEqual(expected.get(i), now.get(i));
+                if (!same) throw new Stop("o servidor não confirmou o último passo");
             }
-            if (!confirmed) throw new Stop("o servidor não confirmou o último passo");
         });
+        close();
     }
 
     private void click(int slotId, int button, SlotActionType type) {
@@ -862,24 +868,26 @@ class OrganizerRun {
     }
 
     /**
-     * Swaps an inventory slot with the carry slot while no container is open. The server answers only when
-     * it disagrees, so the next menu opened must still confirm the inventory.
+     * Swaps an inventory slot with the carry slot while no container is open, only if both still hold what
+     * they are expected to. The server answers only when it disagrees: see {@link #borrow}.
      */
-    private void swapWithCarry(int inventoryIndex) {
-        ItemStack[] before = new ItemStack[2];
+    private void swapWithCarry(int inventoryIndex, ItemStack there, ItemStack carried) {
         run(() -> {
             ScreenHandler handler = mc.player.playerScreenHandler;
             if (mc.player.currentScreenHandler != handler || !handler.getCursorStack().isEmpty()) throw new Stop("há um menu aberto");
-            before[0] = mc.player.getInventory().getStack(inventoryIndex).copy();
-            before[1] = mc.player.getInventory().getStack(carry).copy();
+            if (!ItemStack.areEqual(mc.player.getInventory().getStack(inventoryIndex), there)
+                || !ItemStack.areEqual(mc.player.getInventory().getStack(carry), carried)) {
+                throw new Stop("o item reservado ou a vaga de transporte mudou");
+            }
             mc.interactionManager.clickSlot(handler.syncId, playerSlotId(handler, inventoryIndex), carry, SlotActionType.SWAP, mc.player);
         });
         waitTicks(3);
-        run(() -> {
-            if (!same(before[0], mc.player.getInventory().getStack(carry)) || !same(before[1], mc.player.getInventory().getStack(inventoryIndex))) {
-                throw new Stop("a troca com a barra não foi aceita");
-            }
-        });
+    }
+
+    /** Brings a reserved stack to the carry slot and has the server confirm it before it is used. */
+    private void borrow(Depot depot, int inventoryIndex, ItemStack expected) {
+        swapWithCarry(inventoryIndex, expected, ItemStack.EMPTY);
+        confirm(() -> open(depot), get(this::inventory));
     }
 
     // Backpack
@@ -903,18 +911,22 @@ class OrganizerRun {
             if (ModCompat.hasUpgrades(worn)) throw new Skip("tem melhorias instaladas");
         });
 
+        List<ItemStack> known = new ArrayList<>();
         run(() -> {
             bagSlot = found[0];
+            known.addAll(contents(bagSlots));
             expectMenu();
             ModCompat.openBackpack(bagSlot < 0 ? null : bagSlot);
         });
-        awaitMenu();
+        awaitMenu(handler -> handler.getClass().getName().equals("com.tiviacz.travelersbackpack.inventory.menu.BackpackItemMenu")
+            && ModCompat.openedSlot(handler) == bagSlot
+            && ModCompat.isSameBackpack(ModCompat.openedBackpack(handler), bagSlot < 0 ? ModCompat.wornBackpack() : mc.player.getInventory().getStack(bagSlot)));
         run(() -> {
-            if (!menu.getClass().getName().equals("com.tiviacz.travelersbackpack.inventory.menu.BackpackItemMenu")) throw new Stop("menu de mochila desconhecido");
             Set<Integer> now = ModCompat.reservedSlots(menu);
             if (bag != null && !now.equals(reserved)) throw new Stop("os espaços reservados da mochila mudaram");
             reserved = now;
             bagSlots = menu.slots.stream().filter(slot -> slot.getClass().getSimpleName().equals("BackpackSlotItemHandler")).toList();
+            if (!known.isEmpty()) requireUnchanged(known, bagSlots);
         });
     }
 
@@ -1008,16 +1020,15 @@ class OrganizerRun {
     private void move(Source source) {
         if (source.depot != null || source.backpack) {
             Runnable open = source.backpack ? this::openBackpack : () -> open(source.depot);
-            Supplier<List<Slot>> slots = source.backpack ? () -> bagSlots : () -> source.depot.slots;
             requireEmptyCarry();
-            act(open, slots, () -> {
-                Slot slot = slots.get().get(source.index);
+            act(open, source.depot, () -> {
+                Slot slot = (source.backpack ? bagSlots : source.depot.slots).get(source.index);
                 if (!mc.player.getInventory().getStack(carry).isEmpty()) throw new Stop("a vaga de transporte foi ocupada");
                 if (!ItemStack.areEqual(slot.getStack(), source.stack) || !slot.canTakeItems(mc.player) || source.backpack && reserved.contains(source.index)) {
                     throw new Stop("a origem mudou");
                 }
                 click(slot.id, carry, SlotActionType.SWAP);
-                return new int[] {carry};
+                return true;
             });
             if (source.depot != null) source.depot.used = true;
             deliver(source.stack, source.depot);
@@ -1029,16 +1040,21 @@ class OrganizerRun {
         }
         else {
             // A container menu has no armor or offhand slots, so the piece travels through the carry slot.
-            // It stays on until the destination is in reach and still has room.
-            Depot depot = get(() -> destinations(source.stack, null).stream().findFirst().orElse(null));
+            // It stays on until a destination that takes all of it is in reach and confirmed.
+            Depot depot = null;
+            for (Depot candidate : get(() -> destinations(source.stack, null).stream().filter(d -> Planner.room(d.slots, source.stack) >= source.stack.getCount()).toList())) {
+                open(candidate);
+                boolean room = get(() -> Planner.room(candidate.slots, source.stack) >= source.stack.getCount());
+                close();
+                if (room) {
+                    depot = candidate;
+                    break;
+                }
+            }
             if (depot == null) throw new Skip("sem espaço");
-            open(depot);
-            boolean room = get(() -> Planner.room(depot.slots, source.stack) >= source.stack.getCount());
-            close();
-            if (!room) throw new Skip("sem espaço");
             requireEmptyCarry();
-            swapWithCarry(source.index);
-            deliver(source.stack, null);
+            borrow(depot, source.index, source.stack);
+            if (transfer(carry, source.stack, depot) != source.stack.getCount()) throw new Stop("o destino não recebeu a pilha inteira");
         }
         moved++;
     }
@@ -1057,12 +1073,12 @@ class OrganizerRun {
     /** Quick moves a player slot into a storage. Returns the amount stored. */
     private int transfer(int index, ItemStack stack, Depot depot) {
         int[] stored = {0};
-        act(() -> open(depot), () -> depot.slots, () -> {
+        act(() -> open(depot), depot, () -> {
             if (!ItemStack.areEqual(mc.player.getInventory().getStack(index), stack)) throw new Stop("o item de origem mudou");
-            if (Planner.room(depot.slots, stack) == 0) return new int[0];
+            if (Planner.room(depot.slots, stack) == 0) return false;
             click(playerSlotId(menu, index), 0, SlotActionType.QUICK_MOVE);
             stored[0] = stack.getCount() - mc.player.getInventory().getStack(index).getCount();
-            return new int[] {index};
+            return true;
         });
         if (stored[0] > 0) depot.used = true;
         return stored[0];
@@ -1115,7 +1131,7 @@ class OrganizerRun {
     }
 
     /** Walks to the first usable face and uses the material slot on it, sneaking, as a player would. */
-    private Face attach(Depot depot, int materialSlot, Predicate<Face> usable, Consumer<Face> beforeClick) {
+    private Face attach(Depot depot, int materialSlot, ItemStack material, Predicate<Face> usable, Consumer<Face> beforeClick) {
         for (Face face : get(() -> faces(depot).stream().filter(usable).toList())) {
             try {
                 walk(face.support, eye -> hit(eye, face.support, face.side) != null);
@@ -1124,8 +1140,7 @@ class OrganizerRun {
             }
 
             requireEmptyCarry();
-            ItemStack material = get(() -> mc.player.getInventory().getStack(materialSlot).copy());
-            swapWithCarry(materialSlot);
+            borrow(depot, materialSlot, material);
             run(() -> {
                 sneaking = true;
                 mc.options.sneakKey.setPressed(true);
@@ -1159,20 +1174,15 @@ class OrganizerRun {
 
     /** Returns what is left of a borrowed stack to its slot, and nothing else. */
     private void putBack(ItemStack borrowed, int slot) {
-        boolean left = get(() -> {
-            ItemStack carried = mc.player.getInventory().getStack(carry);
-            if (carried.isEmpty()) return false;
-            if (!ItemStack.canCombine(carried, borrowed) || !mc.player.getInventory().getStack(slot).isEmpty()) throw new Stop("a vaga de transporte foi ocupada");
-            return true;
-        });
-        if (left) swapWithCarry(slot);
+        ItemStack left = get(() -> mc.player.getInventory().getStack(carry).copy());
+        if (left.isEmpty()) return;
+        if (!ItemStack.canCombine(left, borrowed)) throw new Stop("a vaga de transporte foi ocupada");
+        swapWithCarry(slot, ItemStack.EMPTY, left);
     }
 
     /** Reads the inventory back from the server after placing something on the storage. */
     private void confirmPlaced(Depot depot) {
-        List<ItemStack> inventory = get(this::inventory);
-        confirm(() -> open(depot), () -> depot.slots, null, inventory, new int[0]);
-        close();
+        confirm(() -> open(depot), get(this::inventory));
     }
 
     private void label(Depot depot) {
@@ -1181,10 +1191,11 @@ class OrganizerRun {
         if (lines == null) throw new Skip("o nome não cabe na placa");
         int sign = get(() -> material(this::isSignMaterial));
         if (sign == -1) throw new Skip("falta uma placa no inventário principal");
+        ItemStack signStack = get(() -> mc.player.getInventory().getStack(sign).copy());
 
         Face face;
         try {
-            face = attach(depot, sign,
+            face = attach(depot, sign, signStack,
                 candidate -> Blocks.OAK_WALL_SIGN.getDefaultState().with(WallSignBlock.FACING, candidate.side).canPlaceAt(mc.world, candidate.pos()),
                 placing -> {
                     expectedSign = placing.pos();
@@ -1231,27 +1242,38 @@ class OrganizerRun {
         });
         if (slots[0] == -1) return;
         if (slots[1] == -1) throw new Skip("falta um item comum sobrando no inventário principal");
+        ItemStack material = get(() -> mc.player.getInventory().getStack(slots[0]).copy());
+        ItemStack item = get(() -> mc.player.getInventory().getStack(slots[1]).copy());
 
         Set<Integer> others = new HashSet<>();
-        Face face = attach(depot, slots[0], candidate -> true,
+        Face face = attach(depot, slots[0], material, candidate -> true,
             placing -> framesAt(placing).forEach(frame -> others.add(frame.getId())));
-        Supplier<ItemFrameEntity> placed = () -> framesAt(face).stream().filter(frame -> !others.contains(frame.getId())).findFirst().orElse(null);
-        if (!until(() -> placed.get() != null, 40)) throw new Skip("a moldura não apareceu");
+        boolean appeared = until(() -> {
+            List<ItemFrameEntity> added = framesAt(face).stream().filter(frame -> !others.contains(frame.getId())).toList();
+            if (added.size() > 1) throw new Stop("apareceu outra moldura");
+            if (added.isEmpty()) return false;
+            emptyFrame = added.get(0);
+            return true;
+        }, 40);
+        if (!appeared) throw new Skip("a moldura não apareceu");
 
+        ItemFrameEntity frame = emptyFrame;
         requireEmptyCarry();
-        ItemStack item = get(() -> mc.player.getInventory().getStack(slots[1]).copy());
-        swapWithCarry(slots[1]);
+        borrow(depot, slots[1], item);
         run(() -> {
-            ItemFrameEntity frame = placed.get();
-            verify(depot, frame);
-            if (frame == null || !frame.getHeldItemStack().isEmpty() || !ItemStack.areEqual(mc.player.getInventory().getStack(carry), item)) throw new Stop("a moldura mudou");
+            verify(depot);
+            if (!framesAt(face).contains(frame) || !frame.getHeldItemStack().isEmpty() || !ItemStack.areEqual(mc.player.getInventory().getStack(carry), item)) {
+                throw new Stop("a moldura mudou");
+            }
+            if (!mc.player.canSee(frame) || mc.player.distanceTo(frame) > mc.interactionManager.getReachDistance()) throw new Stop("a moldura saiu do alcance");
             look(frame.getBoundingBox().getCenter());
             withHand(carry, () -> mc.interactionManager.interactEntity(mc.player, frame, Hand.MAIN_HAND));
         });
-        boolean shown = until(() -> placed.get() != null && placed.get().getHeldItemStack().isOf(item.getItem()), 40);
+        boolean shown = until(() -> !frame.isRemoved() && frame.getHeldItemStack().isOf(item.getItem()), 40);
         putBack(item, slots[1]);
         // An empty frame marks nothing the round can rely on.
         if (!shown) throw new Stop("o item não entrou na moldura");
+        emptyFrame = null;
         confirmPlaced(depot);
     }
 

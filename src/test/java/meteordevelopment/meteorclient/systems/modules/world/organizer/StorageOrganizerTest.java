@@ -157,6 +157,31 @@ class StorageOrganizerTest {
     }
 
     @Test
+    void countsWhatAllPendingStacksNeedBeforeSparingASecondStorage() {
+        // Room for one more stone, and a whole stack of it waits unmarked.
+        Planner.Storage nearlyFull = storage(1, of(Items.STONE, 64), of(Items.STONE, 64), of(Items.STONE, 63));
+        nearlyFull.key = "item:minecraft:stone";
+        nearlyFull.ordinal = 1;
+        Planner.Storage unmarked = storage(2, of(Items.STONE, 64));
+        planner().assign(List.of(nearlyFull, unmarked), List.of());
+        assertEquals("item:minecraft:stone", unmarked.key);
+    }
+
+    @Test
+    void triesAgainOnceAnotherMoveHasFreedRoom() {
+        // Stone takes the last food slot and leaves for its own storage, so the bread fits without a new one.
+        Planner.Storage source = storage(1, of(Items.BREAD, 64));
+        source.key = "cat:ORES";
+        Planner.Storage food = storage(2, of(Items.APPLE, 64), of(Items.APPLE, 64), of(Items.STONE, 64));
+        food.key = "cat:FOOD";
+        Planner.Storage stone = storage(3);
+        stone.key = "item:minecraft:stone";
+        Planner.Storage spare = storage(4);
+        planner().assign(List.of(source, food, stone, spare), List.of());
+        assertNull(spare.key);
+    }
+
+    @Test
     void readsAirOnlyUpgradeSlotsAsNoUpgrades() {
         assertFalse(ModCompat.hasUpgrades(backpack("minecraft:air")));
         assertTrue(ModCompat.hasUpgrades(backpack("travelersbackpack:tanks_upgrade")));

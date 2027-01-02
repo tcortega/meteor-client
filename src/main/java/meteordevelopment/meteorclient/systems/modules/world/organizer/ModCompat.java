@@ -15,6 +15,7 @@ import net.minecraft.screen.ScreenHandler;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 import static meteordevelopment.meteorclient.MeteorClient.mc;
@@ -73,9 +74,16 @@ class ModCompat {
     static boolean hasUpgrades(ItemStack backpack) {
         NbtCompound nbt = backpack.getNbt();
         if (nbt == null) return false;
-        // Empty upgrade slots may be saved as air entries.
-        NbtList items = nbt.getCompound("Upgrades").getList("Items", NbtElement.COMPOUND_TYPE);
-        return items.stream().anyMatch(item -> !((NbtCompound) item).getString("id").equals("minecraft:air"));
+        return !stored(nbt, "Upgrades").isEmpty();
+    }
+
+    /** What one of the backpack's inventories holds. Empty slots may be saved as air entries. */
+    private static NbtList stored(NbtCompound backpack, String inventory) {
+        NbtList stored = new NbtList();
+        for (NbtElement item : backpack.getCompound(inventory).getList("Items", NbtElement.COMPOUND_TYPE)) {
+            if (!((NbtCompound) item).getString("id").equals("minecraft:air")) stored.add(item);
+        }
+        return stored;
     }
 
     /** Opens the worn backpack, or the one in an inventory slot, the way the mod's own key does. */
@@ -84,9 +92,40 @@ class ModCompat {
         call(BACKPACK + "network.ServerboundActionTagPacket", "create", new Class<?>[] {int.class, Object[].class}, null, inventoryIndex == null ? 1 : 2, args);
     }
 
+    /** The inventory slot of the backpack an open menu shows, or -1 for the worn one. */
+    static int openedSlot(ScreenHandler handler) {
+        Object wrapper = wrapper(handler);
+        String type = BACKPACK + "inventory.BackpackWrapper";
+        Object context = call(type, "getOpenContext", new Class<?>[0], wrapper);
+        boolean equipped = (boolean) call(BACKPACK + "inventory.OpenContext", "isEquipped", new Class<?>[0], context);
+        return equipped ? -1 : (int) call(type, "getBackpackSlotIndex", new Class<?>[0], wrapper);
+    }
+
+    static ItemStack openedBackpack(ScreenHandler handler) {
+        return (ItemStack) call(BACKPACK + "inventory.BackpackWrapper", "getBackpackStack", new Class<?>[0], wrapper(handler));
+    }
+
+    /** The same backpack, whatever the mod rewrites in it while it is open: contents, empty upgrade slots, looks. */
+    static boolean isSameBackpack(ItemStack a, ItemStack b) {
+        return a.getItem() == b.getItem() && a.getCount() == b.getCount() && Objects.equals(lasting(a), lasting(b));
+    }
+
+    private static NbtCompound lasting(ItemStack backpack) {
+        NbtCompound nbt = backpack.getNbt() == null ? new NbtCompound() : backpack.getNbt().copy();
+        // Opening it also writes its empty tool slots.
+        NbtList tools = stored(nbt, "ToolsInventory");
+        for (String key : List.of("Inventory", "Upgrades", "ToolsInventory", "RenderInfo")) nbt.remove(key);
+        if (!tools.isEmpty()) nbt.put("Tools", tools);
+        return nbt;
+    }
+
+    private static Object wrapper(ScreenHandler handler) {
+        return call(handler.getClass().getName(), "getWrapper", new Class<?>[0], handler);
+    }
+
     /** Storage slots of an open backpack the player marked as memory or unsortable. */
     static Set<Integer> reservedSlots(ScreenHandler handler) {
-        Object wrapper = call(handler.getClass().getName(), "getWrapper", new Class<?>[0], handler);
+        Object wrapper = wrapper(handler);
         String type = BACKPACK + "inventory.BackpackWrapper";
         Set<Integer> reserved = new HashSet<>();
         for (Object slot : (List<?>) call(type, "getUnsortableSlots", new Class<?>[0], wrapper)) reserved.add((Integer) slot);
