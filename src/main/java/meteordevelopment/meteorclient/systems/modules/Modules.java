@@ -515,6 +515,7 @@ public class Modules extends System<Modules> {
         add(new WallHack());
         add(new WaypointsModule());
         add(new Xray());
+        add(new ZenithMobESP());
         add(new Zoom());
         add(new Blur());
         add(new PopChams());
