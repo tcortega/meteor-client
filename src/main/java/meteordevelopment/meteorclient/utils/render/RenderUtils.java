@@ -95,6 +95,15 @@ public class RenderUtils {
         }
     }
 
+    public static boolean inRange(Vec3d player, Vec3d center, int radius) {
+        return player.squaredDistanceTo(center) <= radius * radius;
+    }
+
+    public static void drawEntityBox(Render3DEvent event, Entity entity, Color sideColor, Color lineColor) {
+        Vec3d offset = entity.getLerpedPos(event.tickDelta).subtract(entity.getPos());
+        event.renderer.box(entity.getBoundingBox().offset(offset), sideColor, lineColor, ShapeMode.Both, 0);
+    }
+
     public static void renderTickingBlock(BlockPos blockPos, Color sideColor, Color lineColor, ShapeMode shapeMode, int excludeDir, int duration, boolean fade, boolean shrink) {
         // Ensure there aren't multiple fading blocks in one pos
         Iterator<RenderBlock> iterator = renderBlocks.iterator();
