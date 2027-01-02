@@ -50,7 +50,7 @@ import java.util.List;
 import java.util.Objects;
 
 public class TrinketSwap extends Module {
-    private static final int TIMEOUT = 40, NOTICE_TIME = 60, WARNING_TIME = 120;
+    private static final int TIMEOUT = 60, NOTICE_TIME = 60, WARNING_TIME = 120;
     private static final String[] NAMES = {"Mining", "XP farm", "Survival"};
     private static final String[] HUD_NAMES = {"Mineração", "Farm de XP", "Sobrevivência"};
     /** Item data the game rewrites on its own, so it does not tell two copies apart. */
@@ -253,6 +253,12 @@ public class TrinketSwap extends Module {
     }
 
     private void finish() {
+        // Only claim the set once every piece is really on.
+        if (!wearing(target)) {
+            stop("o inventário mudou");
+            return;
+        }
+
         steps = null;
         last = target;
         forced = -1;
