@@ -18,6 +18,7 @@ import meteordevelopment.meteorclient.gui.themes.meteor.MeteorGuiTheme;
 import meteordevelopment.meteorclient.gui.widgets.WWidget;
 import meteordevelopment.meteorclient.gui.widgets.containers.WHorizontalList;
 import meteordevelopment.meteorclient.gui.widgets.containers.WTable;
+import meteordevelopment.meteorclient.gui.widgets.containers.WVerticalList;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.renderer.Renderer2D;
 import meteordevelopment.meteorclient.renderer.text.TextRenderer;
@@ -556,13 +557,15 @@ public class TrinketSwap extends Module {
     public WWidget getWidget(GuiTheme theme) {
         if (!trinkets) return theme.label("Trinkets is not installed.");
 
-        WTable table = theme.table();
-        fillTable(theme, table, null);
-        return table;
+        WVerticalList list = theme.verticalList();
+        fillList(theme, list, null);
+        return list;
     }
 
-    private void fillTable(GuiTheme theme, WTable table, String status) {
-        table.clear();
+    private void fillList(GuiTheme theme, WVerticalList list, String status) {
+        list.clear();
+        // The status sits under the table so its width does not push the columns apart.
+        WTable table = list.add(theme.table()).expandX().widget();
 
         for (int i = 0; i < sets.size(); i++) {
             table.add(theme.label(NAMES[i]));
@@ -573,15 +576,15 @@ public class TrinketSwap extends Module {
             int set = i;
             WButton save = table.add(theme.button("Save worn")).widget();
             save.action = () -> {
-                if (!Utils.canUpdate()) fillTable(theme, table, "Join a world to save a set.");
-                else if (saveWorn(set)) fillTable(theme, table, "Saved " + NAMES[set] + ".");
-                else fillTable(theme, table, "Wear Artifacts or Things pieces first.");
+                if (!Utils.canUpdate()) fillList(theme, list, "Join a world to save a set.");
+                else if (saveWorn(set)) fillList(theme, list, "Saved " + NAMES[set] + ".");
+                else fillList(theme, list, "Wear Artifacts or Things pieces first.");
             };
 
             table.row();
         }
 
-        if (status != null) table.add(theme.label(status));
+        if (status != null) list.add(theme.label(status));
     }
 
     @Override
