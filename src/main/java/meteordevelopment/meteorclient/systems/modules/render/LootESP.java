@@ -16,13 +16,13 @@ import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.Utils;
+import meteordevelopment.meteorclient.utils.render.RenderUtils;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.entity.Entity;
 import net.minecraft.network.packet.s2c.play.WorldTimeUpdateS2CPacket;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.util.shape.VoxelShape;
 import net.zestyblaze.lootr.entity.LootrChestMinecartEntity;
@@ -92,24 +92,18 @@ public class LootESP extends Module {
             if (!(block instanceof ILootrBlockEntity loot) || block.isRemoved() || !loot.meteor$isUnopenedBy(mc.player.getUuid())) continue;
 
             BlockPos pos = block.getPos();
-            if (!inRange(player, pos.toCenterPos(), range)) continue;
+            if (!RenderUtils.inRange(player, pos.toCenterPos(), range)) continue;
 
             VoxelShape shape = block.getCachedState().getOutlineShape(mc.world, pos);
             if (!shape.isEmpty()) event.renderer.box(shape.getBoundingBox().offset(pos), sideColor, lineColor, ShapeMode.Both, 0);
         }
 
         for (LootrChestMinecartEntity cart : carts) {
-            if (cart.isRemoved() || mc.world.getEntityById(cart.getId()) != cart || cart.isOpened()) continue;
+            Entity tracked = mc.world.getEntityById(cart.getId());
+            if (tracked != cart || cart.isRemoved() || cart.isOpened()) continue;
+            if (!RenderUtils.inRange(player, tracked.getBoundingBox().getCenter(), range)) continue;
 
-            Box box = cart.getBoundingBox();
-            if (!inRange(player, box.getCenter(), range)) continue;
-
-            Vec3d offset = cart.getLerpedPos(event.tickDelta).subtract(cart.getPos());
-            event.renderer.box(box.offset(offset), sideColor, lineColor, ShapeMode.Both, 0);
+            RenderUtils.drawEntityBox(event, tracked, sideColor, lineColor);
         }
-    }
-
-    static boolean inRange(Vec3d player, Vec3d center, int radius) {
-        return player.squaredDistanceTo(center) <= radius * radius;
     }
 }

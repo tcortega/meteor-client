@@ -5,6 +5,7 @@
 
 package meteordevelopment.meteorclient.systems.modules.render;
 
+import meteordevelopment.meteorclient.utils.render.RenderUtils;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import org.junit.jupiter.api.Test;
@@ -18,10 +19,10 @@ class LootESPTest {
         Vec3d player = new Vec3d(0.5, 100.5, 0.5);
         Vec3d chest = new BlockPos(0, 100, -4).toCenterPos();
 
-        assertTrue(LootESP.inRange(player, chest, 5));
-        assertTrue(LootESP.inRange(player, chest, 4));
-        assertFalse(LootESP.inRange(player, chest, 3));
-        assertFalse(LootESP.inRange(player, chest.add(0, 1, 0), 4));
+        assertTrue(RenderUtils.inRange(player, chest, 5));
+        assertTrue(RenderUtils.inRange(player, chest, 4));
+        assertFalse(RenderUtils.inRange(player, chest, 3));
+        assertFalse(RenderUtils.inRange(player, chest.add(0, 1, 0), 4));
     }
 
     @Test
