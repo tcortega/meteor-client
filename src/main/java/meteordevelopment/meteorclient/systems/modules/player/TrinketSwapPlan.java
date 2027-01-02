@@ -95,13 +95,10 @@ final class TrinketSwapPlan {
         T old = state(inventory, moved, want.dest);
         boolean fromWorn = inventory.worn().contains(source);
 
-        if (!inventory.movable(piece) || !inventory.canPut(want.dest, piece)) return Problem.Blocked;
-        if (old != null && (!inventory.movable(old) || !inventory.replaceable(old) || !inventory.canTake(want.dest))) return Problem.Blocked;
-        if (fromWorn && !inventory.canTake(source)) return Problem.Blocked;
+        if (old != null && !inventory.replaceable(old)) return Problem.Blocked;
 
         if (source >= HOTBAR && source < HOTBAR + 9) {
-            swap(inventory, moved, steps, index, want.dest, source - HOTBAR, false, true);
-            return null;
+            return swap(inventory, moved, steps, index, want.dest, source - HOTBAR, false, true) ? null : Problem.Blocked;
         }
 
         // A worn piece cannot trade places with an ordinary item, so it needs an empty hotbar slot.
@@ -118,21 +115,40 @@ final class TrinketSwapPlan {
         }
         if (temp == -1) return Problem.NoRoom;
 
-        swap(inventory, moved, steps, index, source, temp, true, false);
-        swap(inventory, moved, steps, index, want.dest, temp, true, true);
+        if (!swap(inventory, moved, steps, index, source, temp, true, false)
+            || !swap(inventory, moved, steps, index, want.dest, temp, true, true)) return Problem.Blocked;
         // Puts the borrowed item back and the removed piece where the new one was.
-        if (!fromWorn && (state(inventory, moved, source) != null || state(inventory, moved, HOTBAR + temp) != null)) {
-            swap(inventory, moved, steps, index, source, temp, true, false);
-        }
+        if (!fromWorn && (state(inventory, moved, source) != null || state(inventory, moved, HOTBAR + temp) != null)
+            && !swap(inventory, moved, steps, index, source, temp, true, false)) return Problem.Blocked;
         return null;
     }
 
-    private static <T> void swap(Inventory<T> inventory, Map<Integer, T> moved, List<Step<T>> steps, int want, int slot, int hotbar, boolean borrowed, boolean equips) {
+    /** Whether the server would take this swap and neither item is one that must stay put. */
+    static <T> boolean swappable(Inventory<T> inventory, int slot, T inSlot, int hotbar, T inHotbar) {
+        int other = HOTBAR + hotbar;
+
+        return !inventory.locked(slot) && !inventory.locked(other)
+            && canLeave(inventory, slot, inSlot) && canLeave(inventory, other, inHotbar)
+            && canEnter(inventory, slot, inHotbar) && canEnter(inventory, other, inSlot);
+    }
+
+    private static <T> boolean canLeave(Inventory<T> inventory, int slot, T item) {
+        return item == null || (inventory.movable(item) && inventory.canTake(slot));
+    }
+
+    private static <T> boolean canEnter(Inventory<T> inventory, int slot, T item) {
+        return item == null || inventory.canPut(slot, item);
+    }
+
+    private static <T> boolean swap(Inventory<T> inventory, Map<Integer, T> moved, List<Step<T>> steps, int want, int slot, int hotbar, boolean borrowed, boolean equips) {
         T inSlot = state(inventory, moved, slot);
         T inHotbar = state(inventory, moved, HOTBAR + hotbar);
+        if (!swappable(inventory, slot, inSlot, hotbar, inHotbar)) return false;
+
         moved.put(slot, inHotbar);
         moved.put(HOTBAR + hotbar, inSlot);
         steps.add(new Step<>(want, slot, hotbar, inHotbar, inSlot, borrowed, equips));
+        return true;
     }
 
     private static <T> T state(Inventory<T> inventory, Map<Integer, T> moved, int slot) {

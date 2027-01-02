@@ -7,6 +7,8 @@ package meteordevelopment.meteorclient.systems.modules.player;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import meteordevelopment.meteorclient.events.packets.ContainerSlotUpdateEvent;
+import meteordevelopment.meteorclient.events.meteor.KeyEvent;
+import meteordevelopment.meteorclient.events.meteor.MouseButtonEvent;
 import meteordevelopment.meteorclient.events.packets.InventoryEvent;
 import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -26,12 +28,15 @@ import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.misc.InventoryTweaks;
+import meteordevelopment.meteorclient.systems.modules.world.HighwayBuilder;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
+import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.meteorclient.utils.render.RenderUtils;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.orbit.EventHandler;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.entity.LivingEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtElement;
@@ -46,8 +51,12 @@ import net.minecraft.world.GameMode;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 public class TrinketSwap extends Module {
     private static final int TIMEOUT = 60, NOTICE_TIME = 60, WARNING_TIME = 120;
@@ -75,7 +84,6 @@ public class TrinketSwap extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
-    @SuppressWarnings("unused")
     private final Setting<Keybind> nextSet = sgGeneral.add(new KeybindSetting.Builder()
         .name("next-set")
         .description("Wears the next set with the inventory closed.")
@@ -87,15 +95,19 @@ public class TrinketSwap extends Module {
     private final List<List<Piece>> sets = new ArrayList<>(BOOK);
     private final boolean trinkets = FabricLoader.getInstance().isModLoaded("trinkets");
 
-    // The running swap
     private List<TrinketSwapPlan.Step<ItemStack>> steps;
     private int target, step, waited, equipped;
-    private boolean sent, slotConfirmed, hotbarConfirmed;
+    private boolean armed, sent, slotConfirmed, hotbarConfirmed;
+    private List<String> layout;
+    private final Map<Integer, ItemStack> expected = new HashMap<>();
 
-    // Which set comes next
-    private int last = -1, forced = -1;
+    /** Slots of a click the server never answered, unreliable for as long as this handler lives. */
+    private final Set<Integer> uncertain = new HashSet<>();
+    private ScreenHandler uncertainHandler;
 
-    // Summary above the hotbar
+    private final List<Integer> recent = new ArrayList<>();
+    private int forced = -1;
+
     private int noticeTicks, highlight = -1, missingSet = -1, missingPiece = -1;
     private boolean partial;
     private String notice;
@@ -106,23 +118,48 @@ public class TrinketSwap extends Module {
 
     @Override
     public void onDeactivate() {
-        if (steps != null && (step > 0 || sent)) warning("Troca interrompida. %s.", progress());
+        if (steps != null && Utils.canUpdate()) {
+            if (step > 0 || sent) warning("%s.", interrupted("módulo desligado"));
+            rememberUnanswered();
+        }
 
         steps = null;
+        armed = false;
         noticeTicks = 0;
-        last = forced = -1;
+        recent.clear();
+        forced = -1;
     }
 
-    // Starting
+    // The keybind fires on release, so only a press that began in game with nothing running counts.
+    @EventHandler
+    private void onKey(KeyEvent event) {
+        if (event.action == KeyAction.Press) press(true, event.key);
+    }
+
+    @EventHandler
+    private void onMouseButton(MouseButtonEvent event) {
+        if (event.action == KeyAction.Press) press(false, event.button);
+    }
+
+    private void press(boolean isKey, int code) {
+        if (nextSet.get().matches(isKey, code)) armed = mc.currentScreen == null && steps == null;
+    }
 
     private void swap() {
-        if (!trinkets || !Utils.canUpdate() || mc.currentScreen != null || steps != null) return;
+        boolean pressed = armed;
+        armed = false;
+        if (!pressed || !trinkets || !Utils.canUpdate() || mc.currentScreen != null || steps != null) return;
 
         String blocked = blocked();
+        if (blocked == null && !uncertain.isEmpty() && uncertainHandler == mc.player.playerScreenHandler) {
+            blocked = "a última troca segue sem resposta, reconecte";
+        }
         if (blocked != null) {
             show(-1, "Nada mudou · " + blocked, false);
             return;
         }
+
+        uncertain.clear();
 
         int next = forced != -1 ? forced : following();
         List<Piece> set = sets.get(next);
@@ -148,19 +185,34 @@ public class TrinketSwap extends Module {
         step = waited = equipped = 0;
         sent = false;
 
+        layout = layout(handler);
+        expected.clear();
+        for (var planned : steps) {
+            for (int slot : new int[] {planned.slot(), TrinketSwapPlan.HOTBAR + planned.hotbar()}) {
+                expected.put(slot, handler.getSlot(slot).getStack().copy());
+            }
+        }
+
         if (steps.isEmpty()) finish();
         else send();
     }
 
-    /** The set after the one being worn, or the first when none is. */
     private int following() {
-        if (last != -1 && wearing(last)) return (last + 1) % sets.size();
+        for (int set : recent) {
+            if (wearing(set)) return (set + 1) % sets.size();
+        }
 
         for (int i = 0; i < sets.size(); i++) {
             if (wearing(i)) return (i + 1) % sets.size();
         }
 
         return 0;
+    }
+
+    private void confirmed(int set) {
+        recent.remove(Integer.valueOf(set));
+        recent.add(0, set);
+        forced = -1;
     }
 
     private boolean wearing(int set) {
@@ -181,32 +233,31 @@ public class TrinketSwap extends Module {
         return null;
     }
 
-    // Running
-
     @EventHandler
     private void onTick(TickEvent.Post event) {
         if (noticeTicks > 0 && mc.currentScreen == null) noticeTicks--;
         if (steps == null) return;
 
+        if (sent && !unanswered()) {
+            advance();
+            return;
+        }
+
         String blocked = mc.currentScreen != null ? "uma tela foi aberta" : blocked();
 
         if (blocked != null) stop(blocked);
+        else if (!intact(mc.player.playerScreenHandler)) stop("o inventário mudou");
         else if (!sent) send();
-        else if (slotConfirmed && hotbarConfirmed) advance();
         else if (++waited >= TIMEOUT) stop("o servidor não confirmou");
     }
 
     private void send() {
         var next = steps.get(step);
         ScreenHandler handler = mc.player.playerScreenHandler;
-        Slot slot = handler.getSlot(next.slot());
-        Slot hotbar = handler.getSlot(TrinketSwapPlan.HOTBAR + next.hotbar());
         PlayerSlots inventory = new PlayerSlots(handler);
 
-        // Before the swap each slot holds what the other one will hold after it.
-        if (!same(slot.getStack(), next.hotbarAfter()) || !same(hotbar.getStack(), next.slotAfter())
-            || (next.borrowed() && next.hotbar() == mc.player.getInventory().selectedSlot)
-            || inventory.locked(slot.id) || inventory.locked(hotbar.id)) {
+        if ((next.borrowed() && next.hotbar() == mc.player.getInventory().selectedSlot)
+            || !TrinketSwapPlan.swappable(inventory, next.slot(), inventory.get(next.slot()), next.hotbar(), inventory.get(TrinketSwapPlan.HOTBAR + next.hotbar()))) {
             stop("o inventário mudou");
             return;
         }
@@ -219,6 +270,33 @@ public class TrinketSwap extends Module {
         mc.player.networkHandler.sendPacket(new ClickSlotC2SPacket(handler.syncId, handler.getRevision(), next.slot(), next.hotbar(), SlotActionType.SWAP, ItemStack.EMPTY, new Int2ObjectOpenHashMap<>()));
     }
 
+    /** Whether every slot the swap touches holds what it should, allowing for the answer still on its way. */
+    private boolean intact(ScreenHandler handler) {
+        if (!layout.equals(layout(handler))) return false;
+
+        for (var entry : expected.entrySet()) {
+            int slot = entry.getKey();
+            ItemStack stack = handler.getSlot(slot).getStack();
+            if (!same(stack, entry.getValue()) && !(sent && inStep(slot) && same(stack, after(slot)))) return false;
+        }
+
+        return true;
+    }
+
+    private boolean inStep(int slot) {
+        var current = steps.get(step);
+        return slot == current.slot() || slot == TrinketSwapPlan.HOTBAR + current.hotbar();
+    }
+
+    private ItemStack after(int slot) {
+        var current = steps.get(step);
+        return slot == current.slot() ? current.slotAfter() : current.hotbarAfter();
+    }
+
+    private boolean unanswered() {
+        return sent && !(slotConfirmed && hotbarConfirmed);
+    }
+
     @EventHandler
     private void onSlotUpdate(ContainerSlotUpdateEvent event) {
         if (event.packet.getSyncId() == 0) received(event.packet.getSlot(), event.packet.getItemStack());
@@ -229,23 +307,29 @@ public class TrinketSwap extends Module {
         if (event.packet.getSyncId() != 0) return;
 
         List<ItemStack> contents = event.packet.getContents();
-        for (int i = 0; i < contents.size() && steps != null; i++) received(i, contents.get(i));
+        for (int i = 0; i < contents.size(); i++) received(i, contents.get(i));
     }
 
     private void received(int slot, ItemStack stack) {
-        if (steps == null || !sent) return;
-        var current = steps.get(step);
+        if (steps != null && expected.containsKey(slot)) {
+            if (sent && inStep(slot)) {
+                if (!same(stack, after(slot))) stop("o inventário mudou");
+                else if (slot == steps.get(step).slot()) slotConfirmed = true;
+                else hotbarConfirmed = true;
+            }
+            else if (!same(stack, expected.get(slot))) stop("o inventário mudou");
+        }
 
-        boolean isSlot = slot == current.slot();
-        if (!isSlot && slot != TrinketSwapPlan.HOTBAR + current.hotbar()) return;
-
-        boolean expected = same(stack, isSlot ? current.slotAfter() : current.hotbarAfter());
-        if (isSlot) slotConfirmed = expected;
-        else hotbarConfirmed = expected;
+        // Whatever it holds, the server has now said what is there.
+        uncertain.remove(slot);
     }
 
     private void advance() {
-        if (steps.get(step).equips()) equipped++;
+        var done = steps.get(step);
+        expected.put(done.slot(), done.slotAfter());
+        expected.put(TrinketSwapPlan.HOTBAR + done.hotbar(), done.hotbarAfter());
+
+        if (done.equips()) equipped++;
         step++;
         sent = false;
 
@@ -253,27 +337,46 @@ public class TrinketSwap extends Module {
     }
 
     private void finish() {
-        // Only claim the set once every piece is really on.
         if (!wearing(target)) {
             stop("o inventário mudou");
             return;
         }
 
         steps = null;
-        last = target;
-        forced = -1;
+        confirmed(target);
         show(target, null, false);
     }
 
     private void stop(String reason) {
         boolean nothing = step == 0 && !sent;
-        String detail = nothing ? "Nada mudou · " + reason : progress() + " · " + reason;
-        String stray = stray();
+        String detail = interrupted(reason);
+        rememberUnanswered();
 
         steps = null;
         forced = target;
-        show(-1, stray == null ? detail : detail + " · " + stray, !nothing);
+        show(-1, detail, !nothing);
         if (!nothing) highlight = target;
+    }
+
+    private void rememberUnanswered() {
+        if (!unanswered()) return;
+
+        uncertain.clear();
+        if (!slotConfirmed) uncertain.add(steps.get(step).slot());
+        if (!hotbarConfirmed) uncertain.add(TrinketSwapPlan.HOTBAR + steps.get(step).hotbar());
+        uncertainHandler = mc.player.playerScreenHandler;
+    }
+
+    private String interrupted(String reason) {
+        if (step == 0 && !sent) return "Nada mudou · " + reason;
+
+        String detail = progress() + " · " + reason;
+        if (unanswered() || !layout.equals(layout(mc.player.playerScreenHandler))) {
+            return detail + " · posição das peças incerta, confira o inventário";
+        }
+
+        String stray = stray();
+        return stray == null ? detail : detail + " · " + stray;
     }
 
     private String progress() {
@@ -315,7 +418,9 @@ public class TrinketSwap extends Module {
         missingSet = missingPiece = -1;
     }
 
-    // Slots
+    private static List<String> layout(ScreenHandler handler) {
+        return handler.slots.stream().map(TrinketSlots::position).toList();
+    }
 
     private int find(ScreenHandler handler, String position) {
         for (Slot slot : handler.slots) {
@@ -340,9 +445,8 @@ public class TrinketSwap extends Module {
         return a.isOf(b.getItem()) && a.getCount() == b.getCount() && stableData(a).equals(stableData(b));
     }
 
-    private static boolean isPiece(ItemStack stack) {
-        String namespace = Registries.ITEM.getId(stack.getItem()).getNamespace();
-        return namespace.equals("artifacts") || namespace.equals("things");
+    private static boolean isPiece(Identifier id) {
+        return id.getNamespace().equals("artifacts") || id.getNamespace().equals("things");
     }
 
     private class PlayerSlots implements TrinketSwapPlan.Inventory<ItemStack> {
@@ -381,27 +485,30 @@ public class TrinketSwap extends Module {
 
         @Override
         public boolean movable(ItemStack item) {
-            InventoryTweaks tweaks = Modules.get().get(InventoryTweaks.class);
-            if (tweaks.autoDrops(item.getItem())) return false;
-
-            return worn.isEmpty() || !TrinketSlots.changesSlots(item, handler.getSlot(worn.get(0)), mc.player);
+            return !Modules.get().get(InventoryTweaks.class).autoDrops(item.getItem())
+                && !Modules.get().get(HighwayBuilder.class).autoDrops(item.getItem());
         }
 
         @Override
         public boolean replaceable(ItemStack item) {
-            return isPiece(item);
+            return isPiece(Registries.ITEM.getId(item.getItem()));
         }
 
         @Override
         public boolean canTake(int slot) {
-            return handler.getSlot(slot).canTakeItems(mc.player);
+            Slot handlerSlot = handler.getSlot(slot);
+            return handlerSlot.canTakeItems(mc.player) && !resizes(handlerSlot, handlerSlot.getStack());
         }
 
         @Override
         public boolean canPut(int slot, ItemStack item) {
             Slot handlerSlot = handler.getSlot(slot);
             // A stack over the limit would be split, and the rest can end up on the ground.
-            return handlerSlot.canInsert(item) && item.getCount() <= handlerSlot.getMaxItemCount(item);
+            return handlerSlot.canInsert(item) && item.getCount() <= handlerSlot.getMaxItemCount(item) && !resizes(handlerSlot, item);
+        }
+
+        private boolean resizes(Slot slot, ItemStack item) {
+            return TrinketSlots.position(slot) != null && TrinketSlots.changesSlots(item, slot, mc.player);
         }
 
         @Override
@@ -409,8 +516,6 @@ public class TrinketSwap extends Module {
             return TrinketSwap.same(a, b);
         }
     }
-
-    // Sets
 
     private record Piece(String position, String item, NbtCompound data) {
         private boolean matches(ItemStack stack) {
@@ -431,7 +536,7 @@ public class TrinketSwap extends Module {
         for (Slot slot : mc.player.playerScreenHandler.slots) {
             String position = TrinketSlots.position(slot);
             ItemStack stack = slot.getStack();
-            if (position != null && !stack.isEmpty() && isPiece(stack)) {
+            if (position != null && !stack.isEmpty() && isPiece(Registries.ITEM.getId(stack.getItem()))) {
                 pieces.add(new Piece(position, Registries.ITEM.getId(stack.getItem()).toString(), stableData(stack)));
             }
         }
@@ -439,8 +544,7 @@ public class TrinketSwap extends Module {
         if (pieces.isEmpty()) return false;
 
         sets.set(set, List.copyOf(pieces));
-        last = set;
-        forced = -1;
+        confirmed(set);
         Modules.get().save();
         return true;
     }
@@ -505,33 +609,54 @@ public class TrinketSwap extends Module {
         NbtCompound saved = tag.getCompound("sets");
 
         for (int i = 0; i < sets.size(); i++) {
-            NbtList list = saved.getList(NAMES[i], NbtElement.COMPOUND_TYPE);
-            if (list.isEmpty()) {
-                sets.set(i, BOOK.get(i));
-                continue;
-            }
-
-            List<Piece> pieces = new ArrayList<>(list.size());
-            for (NbtElement element : list) {
-                NbtCompound entry = (NbtCompound) element;
-                pieces.add(new Piece(entry.getString("position"), entry.getString("item"), entry.contains("data") ? entry.getCompound("data") : null));
-            }
-            sets.set(i, List.copyOf(pieces));
+            List<Piece> pieces = read(saved.getList(NAMES[i], NbtElement.COMPOUND_TYPE));
+            sets.set(i, pieces == null ? BOOK.get(i) : pieces);
         }
 
         return super.fromTag(tag);
     }
 
-    // Summary
+    /** Null for a row that is absent or holds anything this module would never save. */
+    private static List<Piece> read(NbtList list) {
+        List<Piece> pieces = new ArrayList<>(list.size());
+        Set<String> positions = new HashSet<>();
+
+        for (NbtElement element : list) {
+            NbtCompound entry = (NbtCompound) element;
+            String position = entry.getString("position");
+            Identifier item = Identifier.tryParse(entry.getString("item"));
+            if (item == null || !isPiece(item) || !position.matches("[^/]+/[^/]+/\\d+") || !positions.add(position)) return null;
+
+            pieces.add(new Piece(position, item.toString(), entry.contains("data") ? entry.getCompound("data") : null));
+        }
+
+        return pieces.isEmpty() ? null : List.copyOf(pieces);
+    }
 
     @EventHandler
     private void onRender2D(Render2DEvent event) {
         if (noticeTicks <= 0 || !trinkets || mc.currentScreen != null || mc.options.hudHidden) return;
 
-        double scale = mc.getWindow().getScaleFactor();
+        double screenScale = mc.getWindow().getScaleFactor();
+        TextRenderer renderer = TextRenderer.get();
+
+        List<String> lines = List.of();
+        double lineHeight = 0;
+        if (notice != null) {
+            renderer.begin(screenScale / 2, false, true);
+            lines = wrap(renderer, 240 * screenScale);
+            lineHeight = renderer.getHeight(true) / screenScale + 1;
+            renderer.end();
+        }
+
+        // Shrinks everything when the groups and the notice don't fit between the crosshair and the status bars.
+        double bottom = event.screenHeight - statusHeight() - 14;
+        double needed = 32 + (lines.isEmpty() ? 0 : lines.size() * lineHeight + 3);
+        double scale = screenScale * Math.max(0.5, Math.min(1, (bottom - event.screenHeight / 2.0 - 8) / needed));
+
         double box = 78 * scale, gap = 3 * scale, height = 32 * scale;
-        double left = (event.screenWidth * scale - box * 3 - gap * 2) / 2;
-        double top = (event.screenHeight - statusHeight() - 14) * scale - height;
+        double left = (event.screenWidth * screenScale - box * 3 - gap * 2) / 2;
+        double top = bottom * screenScale - height;
 
         MeteorGuiTheme theme = GuiThemes.get() instanceof MeteorGuiTheme meteor ? meteor : null;
         Color accent = theme != null ? theme.accentColor.get() : new Color(145, 61, 226);
@@ -554,6 +679,7 @@ public class TrinketSwap extends Module {
         }
         Renderer2D.COLOR.render(null);
 
+        double missingX = 0, missingSize = 0;
         for (int i = 0; i < sets.size(); i++) {
             List<Piece> set = sets.get(i);
             // Custom sets can hold more pieces than fit at full size.
@@ -563,21 +689,21 @@ public class TrinketSwap extends Module {
             for (int j = 0; j < set.size(); j++) {
                 ItemStack stack = set.get(j).icon();
                 RenderUtils.drawItem(event.drawContext, stack, (int) (x + j * icon * scale), (int) (top + 3 * scale), (float) (scale * icon / 16), false);
+
+                if (i == missingSet && j == missingPiece) {
+                    missingX = x + j * icon * scale;
+                    missingSize = icon * scale;
+                }
             }
         }
         event.drawContext.draw();
 
-        if (missingSet != -1) {
-            List<Piece> set = sets.get(missingSet);
-            double icon = Math.min(16, 74.0 / set.size());
-            double x = left + missingSet * (box + gap) + (box - set.size() * icon * scale) / 2;
-
+        if (missingSize > 0) {
             Renderer2D.COLOR.begin();
-            Renderer2D.COLOR.quad(x + missingPiece * icon * scale, top + 3 * scale, icon * scale, icon * scale, new Color(20, 20, 20, 170));
+            Renderer2D.COLOR.quad(missingX, top + 3 * scale, missingSize, missingSize, new Color(20, 20, 20, 170));
             Renderer2D.COLOR.render(null);
         }
 
-        TextRenderer renderer = TextRenderer.get();
         double textScale = scale / 2;
         renderer.begin(textScale, false, true);
         for (int i = 0; i < sets.size(); i++) {
@@ -586,26 +712,29 @@ public class TrinketSwap extends Module {
         }
         renderer.end();
 
-        if (notice != null) drawNotice(renderer, textScale, scale, event.screenWidth * scale, top, background, amber);
+        if (!lines.isEmpty()) drawNotice(renderer, lines, textScale, scale, event.screenWidth * screenScale, top, background, amber);
     }
 
-    private void drawNotice(TextRenderer renderer, double textScale, double scale, double screenWidth, double bottom, Color background, Color color) {
-        renderer.begin(textScale, false, true);
-
+    private List<String> wrap(TextRenderer renderer, double width) {
         List<String> lines = new ArrayList<>();
         String line = "";
         for (String word : notice.split(" ")) {
             String joined = line.isEmpty() ? word : line + " " + word;
-            if (!line.isEmpty() && renderer.getWidth(joined, true) > 240 * scale) {
+            if (!line.isEmpty() && renderer.getWidth(joined, true) > width) {
                 lines.add(line);
                 line = word;
             }
             else line = joined;
         }
         lines.add(line);
+        return lines;
+    }
+
+    private void drawNotice(TextRenderer renderer, List<String> lines, double textScale, double scale, double screenWidth, double bottom, Color background, Color color) {
+        renderer.begin(textScale, false, true);
 
         double lineHeight = renderer.getHeight(true) + scale;
-        double y = bottom - lines.size() * lineHeight - 5 * scale;
+        double y = bottom - lines.size() * lineHeight - 3 * scale;
 
         Renderer2D.COLOR.begin();
         for (int i = 0; i < lines.size(); i++) {
@@ -620,10 +749,11 @@ public class TrinketSwap extends Module {
         renderer.end();
     }
 
-    /** Height the vanilla health, armor and mount bars take above the bottom of the screen. */
+    /** Height the vanilla health, armor, air and mount bars take above the bottom of the screen. */
     private int statusHeight() {
         int rows = (int) Math.ceil((mc.player.getMaxHealth() + mc.player.getAbsorptionAmount()) / 20);
         int rowHeight = Math.max(10 - (rows - 2), 3);
-        return 39 + Math.max(rows - 1, 0) * rowHeight + 10;
+        int mountRows = mc.player.getVehicle() instanceof LivingEntity mount ? (int) Math.ceil(mount.getMaxHealth() / 20) : 1;
+        return 39 + 10 + Math.max(Math.max(rows - 1, 0) * rowHeight, (mountRows - 1) * 10);
     }
 }
