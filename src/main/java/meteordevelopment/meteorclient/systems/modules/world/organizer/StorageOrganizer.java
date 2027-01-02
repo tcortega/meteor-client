@@ -5,6 +5,8 @@
 
 package meteordevelopment.meteorclient.systems.modules.world.organizer;
 
+import meteordevelopment.meteorclient.events.entity.EntityAddedEvent;
+import meteordevelopment.meteorclient.events.entity.EntityRemovedEvent;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
 import meteordevelopment.meteorclient.events.packets.InventoryEvent;
@@ -140,6 +142,16 @@ public class StorageOrganizer extends Module {
     @EventHandler
     private void onTick(TickEvent.Post event) {
         if (current != null) current.tick();
+    }
+
+    @EventHandler
+    private void onEntityAdded(EntityAddedEvent event) {
+        if (current != null) current.onEntityAdded(event.entity);
+    }
+
+    @EventHandler
+    private void onEntityRemoved(EntityRemovedEvent event) {
+        if (current != null) current.onEntityRemoved(event.entity);
     }
 
     @EventHandler
