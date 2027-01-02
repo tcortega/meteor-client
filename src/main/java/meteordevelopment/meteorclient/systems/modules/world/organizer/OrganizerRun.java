@@ -142,6 +142,8 @@ class OrganizerRun {
     private Set<Integer> reserved = Set.of();
     /** The inventory slot of the backpack, or -1 for the worn one. */
     private int bagSlot = -1;
+    /** That backpack as first read, which every later opening has to match. */
+    private ItemStack bagIdentity;
     /** The frame this round has just placed and not filled yet, which says nothing so far. */
     private ItemFrameEntity emptyFrame;
     private final Map<String, Integer> skipped = new LinkedHashMap<>();
@@ -790,6 +792,8 @@ class OrganizerRun {
     private void act(Runnable open, Depot depot, BooleanSupplier click) {
         open.run();
 
+        Supplier<List<Slot>> slots = () -> depot == null ? bagSlots : depot.slots;
+        List<ItemStack> storage = new ArrayList<>();
         List<ItemStack> inventory = new ArrayList<>();
         boolean clicked = get(() -> {
             requireOpen();
@@ -799,17 +803,22 @@ class OrganizerRun {
                 if (hit(mc.player.getEyePos(), depot) == null) throw new Stop("o depósito saiu do alcance");
             }
             boolean result = click.getAsBoolean();
+            // Copied now: whatever another player changes from here on must not pass for ours.
+            storage.addAll(contents(slots.get()));
             inventory.addAll(inventory());
             return result;
         });
         waitTicks(2);
         close();
-        if (clicked) confirm(open, inventory);
+        if (clicked) confirm(() -> {
+            open.run();
+            run(() -> requireUnchanged(storage, slots.get()));
+        }, inventory);
     }
 
     /**
      * Opens again and stops the round unless the server holds exactly what was expected. Opening compares
-     * the storage with what it held before closing, so only the inventory is left to compare here.
+     * the storage with what it held before closing; a click also compares it with its own copy.
      */
     private void confirm(Runnable open, List<ItemStack> expected) {
         try {
@@ -906,7 +915,7 @@ class OrganizerRun {
                 }
                 if (found[0] >= 0) worn = mc.player.getInventory().getStack(found[0]);
             }
-            if (bag != null && (found[0] != bagSlot || worn.isEmpty())) throw new Stop("a mochila mudou de lugar");
+            if (bag != null && (found[0] != bagSlot || !ModCompat.isSameBackpack(worn, bagIdentity))) throw new Stop("a mochila foi trocada ou mudou de lugar");
             if (worn.isEmpty()) throw new Skip("não há mochila");
             if (ModCompat.hasUpgrades(worn)) throw new Skip("tem melhorias instaladas");
         });
@@ -920,7 +929,7 @@ class OrganizerRun {
         });
         awaitMenu(handler -> handler.getClass().getName().equals("com.tiviacz.travelersbackpack.inventory.menu.BackpackItemMenu")
             && ModCompat.openedSlot(handler) == bagSlot
-            && ModCompat.isSameBackpack(ModCompat.openedBackpack(handler), bagSlot < 0 ? ModCompat.wornBackpack() : mc.player.getInventory().getStack(bagSlot)));
+            && ModCompat.isSameBackpack(ModCompat.openedBackpack(handler), bagIdentity == null ? bagStack() : bagIdentity));
         run(() -> {
             Set<Integer> now = ModCompat.reservedSlots(menu);
             if (bag != null && !now.equals(reserved)) throw new Stop("os espaços reservados da mochila mudaram");
@@ -928,6 +937,10 @@ class OrganizerRun {
             bagSlots = menu.slots.stream().filter(slot -> slot.getClass().getSimpleName().equals("BackpackSlotItemHandler")).toList();
             if (!known.isEmpty()) requireUnchanged(known, bagSlots);
         });
+    }
+
+    private ItemStack bagStack() {
+        return bagSlot < 0 ? ModCompat.wornBackpack() : mc.player.getInventory().getStack(bagSlot);
     }
 
     private void readBackpack() {
@@ -938,6 +951,8 @@ class OrganizerRun {
         openBackpack();
         run(() -> bag = contents(bagSlots));
         close();
+        // Taken once the server has written its own defaults into it.
+        run(() -> bagIdentity = bagStack().copy());
     }
 
     /** Backpack stacks the player allowed the round to store. */
@@ -1090,11 +1105,15 @@ class OrganizerRun {
 
     // Signs and frames
 
-    private int material(Predicate<ItemStack> wanted) {
+    /** A stack picked to be used, as it was when picked: borrowing it requires it unchanged. */
+    private record Reserved(int slot, ItemStack stack) {}
+
+    private Reserved material(Predicate<ItemStack> wanted) {
         for (int i = SlotUtils.MAIN_START; i <= SlotUtils.MAIN_END; i++) {
-            if (!protectedSlots.contains(i) && wanted.test(mc.player.getInventory().getStack(i))) return i;
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (!protectedSlots.contains(i) && wanted.test(stack)) return new Reserved(i, stack.copy());
         }
-        return -1;
+        return null;
     }
 
     private record Face(BlockPos support, Direction side) {
@@ -1131,7 +1150,7 @@ class OrganizerRun {
     }
 
     /** Walks to the first usable face and uses the material slot on it, sneaking, as a player would. */
-    private Face attach(Depot depot, int materialSlot, ItemStack material, Predicate<Face> usable, Consumer<Face> beforeClick) {
+    private Face attach(Depot depot, Reserved material, Predicate<Face> usable, Consumer<Face> beforeClick) {
         for (Face face : get(() -> faces(depot).stream().filter(usable).toList())) {
             try {
                 walk(face.support, eye -> hit(eye, face.support, face.side) != null);
@@ -1140,44 +1159,41 @@ class OrganizerRun {
             }
 
             requireEmptyCarry();
-            borrow(depot, materialSlot, material);
+            borrow(depot, material.slot, material.stack);
             run(() -> {
                 sneaking = true;
                 mc.options.sneakKey.setPressed(true);
             });
-            try {
-                waitTicks(3);
-                run(() -> {
-                    verify(depot);
-                    BlockHitResult hit = hit(mc.player.getEyePos(), face.support, face.side);
-                    if (hit == null || !mc.world.getBlockState(face.pos()).isAir() || !ItemStack.areEqual(mc.player.getInventory().getStack(carry), material)) {
-                        throw new Skip("a face deixou de estar livre");
-                    }
-                    look(hit.getPos());
-                    beforeClick.accept(face);
-                    withHand(carry, () -> mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit));
-                });
-                waitTicks(3);
-            } finally {
-                if (stopReason == null) {
-                    run(() -> {
-                        mc.options.sneakKey.setPressed(false);
-                        sneaking = false;
-                    });
-                    putBack(material, materialSlot);
+            waitTicks(3);
+            // A conflict from here on ends the round with no further click: cleanup lets go of the key.
+            run(() -> {
+                verify(depot);
+                BlockHitResult hit = hit(mc.player.getEyePos(), face.support, face.side);
+                if (hit == null) throw new Stop("o depósito saiu do alcance");
+                if (!mc.world.getBlockState(face.pos()).isAir() || !ItemStack.areEqual(mc.player.getInventory().getStack(carry), material.stack)) {
+                    throw new Stop("a face ou o material mudou");
                 }
-            }
+                look(hit.getPos());
+                beforeClick.accept(face);
+                withHand(carry, () -> mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit));
+            });
+            waitTicks(3);
+            run(() -> {
+                mc.options.sneakKey.setPressed(false);
+                sneaking = false;
+            });
+            putBack(material);
             return face;
         }
         throw new Skip("sem face livre e alcançável");
     }
 
     /** Returns what is left of a borrowed stack to its slot, and nothing else. */
-    private void putBack(ItemStack borrowed, int slot) {
+    private void putBack(Reserved borrowed) {
         ItemStack left = get(() -> mc.player.getInventory().getStack(carry).copy());
         if (left.isEmpty()) return;
-        if (!ItemStack.canCombine(left, borrowed)) throw new Stop("a vaga de transporte foi ocupada");
-        swapWithCarry(slot, ItemStack.EMPTY, left);
+        if (!ItemStack.canCombine(left, borrowed.stack)) throw new Stop("a vaga de transporte foi ocupada");
+        swapWithCarry(borrowed.slot, ItemStack.EMPTY, left);
     }
 
     /** Reads the inventory back from the server after placing something on the storage. */
@@ -1189,13 +1205,12 @@ class OrganizerRun {
         if (carry < 0) throw new Skip("sem vaga de transporte na barra rápida");
         String[] lines = get(() -> labels.lines(depot.key, depot.ordinal, mc.textRenderer::getWidth));
         if (lines == null) throw new Skip("o nome não cabe na placa");
-        int sign = get(() -> material(this::isSignMaterial));
-        if (sign == -1) throw new Skip("falta uma placa no inventário principal");
-        ItemStack signStack = get(() -> mc.player.getInventory().getStack(sign).copy());
+        Reserved sign = get(() -> material(this::isSignMaterial));
+        if (sign == null) throw new Skip("falta uma placa no inventário principal");
 
         Face face;
         try {
-            face = attach(depot, sign, signStack,
+            face = attach(depot, sign,
                 candidate -> Blocks.OAK_WALL_SIGN.getDefaultState().with(WallSignBlock.FACING, candidate.side).canPlaceAt(mc.world, candidate.pos()),
                 placing -> {
                     expectedSign = placing.pos();
@@ -1235,18 +1250,16 @@ class OrganizerRun {
         Identifier id = new Identifier(depot.key.substring(5));
         Predicate<ItemStack> exemplar = stack -> Registries.ITEM.getId(stack.getItem()).equals(id) && !stack.hasNbt()
             && stack.getRarity() == Rarity.COMMON && !stack.isDamageable() && stack.getMaxCount() > 1 && stack.getCount() > 1;
-        int[] slots = get(() -> new int[] {
-            material(stack -> !stack.hasNbt() && stack.isOf(Items.ITEM_FRAME)),
-            personal().entrySet().stream().filter(entry -> SlotUtils.isMain(entry.getKey()) && exemplar.test(entry.getValue()))
-                .mapToInt(Map.Entry::getKey).findFirst().orElse(-1)
-        });
-        if (slots[0] == -1) return;
-        if (slots[1] == -1) throw new Skip("falta um item comum sobrando no inventário principal");
-        ItemStack material = get(() -> mc.player.getInventory().getStack(slots[0]).copy());
-        ItemStack item = get(() -> mc.player.getInventory().getStack(slots[1]).copy());
+        Reserved material = get(() -> material(stack -> !stack.hasNbt() && stack.isOf(Items.ITEM_FRAME)));
+        if (material == null) return;
+        Reserved item = get(() -> personal().entrySet().stream()
+            .filter(entry -> SlotUtils.isMain(entry.getKey()) && exemplar.test(entry.getValue()))
+            .map(entry -> new Reserved(entry.getKey(), entry.getValue()))
+            .findFirst().orElse(null));
+        if (item == null) throw new Skip("falta um item comum sobrando no inventário principal");
 
         Set<Integer> others = new HashSet<>();
-        Face face = attach(depot, slots[0], material, candidate -> true,
+        Face face = attach(depot, material, candidate -> true,
             placing -> framesAt(placing).forEach(frame -> others.add(frame.getId())));
         boolean appeared = until(() -> {
             List<ItemFrameEntity> added = framesAt(face).stream().filter(frame -> !others.contains(frame.getId())).toList();
@@ -1259,20 +1272,24 @@ class OrganizerRun {
 
         ItemFrameEntity frame = emptyFrame;
         requireEmptyCarry();
-        borrow(depot, slots[1], item);
+        borrow(depot, item.slot, item.stack);
         run(() -> {
             verify(depot);
-            if (!framesAt(face).contains(frame) || !frame.getHeldItemStack().isEmpty() || !ItemStack.areEqual(mc.player.getInventory().getStack(carry), item)) {
+            // Just read back from the server: a frame that cost none of ours is someone else's.
+            if (mc.player.getInventory().getStack(material.slot).getCount() != material.stack.getCount() - 1) {
+                throw new Stop("a moldura nova não é sua");
+            }
+            if (!framesAt(face).contains(frame) || !frame.getHeldItemStack().isEmpty() || !ItemStack.areEqual(mc.player.getInventory().getStack(carry), item.stack)) {
                 throw new Stop("a moldura mudou");
             }
             if (!mc.player.canSee(frame) || mc.player.distanceTo(frame) > mc.interactionManager.getReachDistance()) throw new Stop("a moldura saiu do alcance");
             look(frame.getBoundingBox().getCenter());
             withHand(carry, () -> mc.interactionManager.interactEntity(mc.player, frame, Hand.MAIN_HAND));
         });
-        boolean shown = until(() -> !frame.isRemoved() && frame.getHeldItemStack().isOf(item.getItem()), 40);
-        putBack(item, slots[1]);
+        boolean shown = until(() -> !frame.isRemoved() && frame.getHeldItemStack().isOf(item.stack.getItem()), 40);
         // An empty frame marks nothing the round can rely on.
         if (!shown) throw new Stop("o item não entrou na moldura");
+        putBack(item);
         emptyFrame = null;
         confirmPlaced(depot);
     }
