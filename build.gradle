@@ -78,6 +78,8 @@ dependencies {
     // Launch sub project
     shadow project(":launch")
 
+    // Loads Minecraft the way the game does, so tests can use its registries
+    testImplementation "net.fabricmc:fabric-loader-junit:${project.loader_version}"
     testImplementation "org.junit.jupiter:junit-jupiter:5.14.5"
     testRuntimeOnly "org.junit.platform:junit-platform-launcher"
 }
