@@ -10,6 +10,7 @@ import net.minecraft.screen.slot.Slot;
 
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Decides which storage holds what. It only reads the slots it is given.
@@ -28,8 +29,19 @@ class Planner {
 
     private final Function<ItemStack, List<String>> keys;
 
-    Planner(Function<ItemStack, List<String>> keys) {
+    private final Predicate<String> nameable;
+
+    /**
+     * @param keys     the destinations that accept a stack, best first
+     * @param nameable whether a sign can name a destination; no other is ever chosen
+     */
+    Planner(Function<ItemStack, List<String>> keys, Predicate<String> nameable) {
         this.keys = keys;
+        this.nameable = nameable;
+    }
+
+    private List<String> choices(ItemStack stack) {
+        return keys.apply(stack).stream().filter(nameable).toList();
     }
 
     boolean accepts(Storage storage, ItemStack stack) {
@@ -65,37 +77,46 @@ class Planner {
      * @param personal stacks the player allowed to be stored
      */
     void assign(List<? extends Storage> storages, List<ItemStack> personal) {
-        assignByContents(storages, personal);
+        assignByContents(storages);
 
-        while (true) {
-            Map<String, Integer> leftovers = leftovers(storages, personal);
-            Storage empty = storages.stream()
-                .filter(storage -> storage.key == null && storage.slots.stream().noneMatch(Slot::hasStack))
-                .min(Comparator.comparingDouble(storage -> storage.distance))
-                .orElse(null);
-            if (empty == null || leftovers.isEmpty()) return;
-
-            String key = leftovers.entrySet().stream()
-                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
-                .findFirst().orElseThrow().getKey();
-            give(storages, empty, key);
-        }
+        while (give(storages, leftovers(storages, personal))) {}
     }
 
-    private void assignByContents(List<? extends Storage> storages, List<ItemStack> personal) {
+    /** Gives the key with most stacks left over to the nearest empty storage that takes one of them. */
+    private boolean give(List<? extends Storage> storages, Map<String, List<ItemStack>> leftovers) {
+        List<? extends Storage> empty = storages.stream()
+            .filter(storage -> storage.key == null && storage.slots.stream().noneMatch(Slot::hasStack))
+            .sorted(Comparator.comparingDouble(storage -> storage.distance))
+            .toList();
+        List<String> order = leftovers.keySet().stream()
+            .sorted(Comparator.<String>comparingInt(key -> -leftovers.get(key).size()).thenComparing(key -> key))
+            .toList();
+
+        for (String key : order) {
+            for (Storage storage : empty) {
+                if (leftovers.get(key).stream().anyMatch(stack -> room(storage.slots, stack) > 0)) {
+                    give(storages, storage, key);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** An unmarked storage with contents is named after them. */
+    private void assignByContents(List<? extends Storage> storages) {
         record Candidate(Storage storage, String key, int weight) {}
         List<Candidate> candidates = new ArrayList<>();
 
         for (Storage storage : storages) {
             if (storage.key != null) continue;
             List<ItemStack> stacks = storage.slots.stream().map(Slot::getStack).filter(stack -> !stack.isEmpty()).toList();
-            if (stacks.isEmpty()) continue;
 
             boolean single = stacks.stream().map(ItemStack::getItem).distinct().count() == 1;
             Map<String, Integer> weights = new TreeMap<>();
             for (ItemStack stack : stacks) {
-                List<String> wanted = keys.apply(stack);
-                weights.merge(single ? wanted.get(0) : wanted.get(wanted.size() - 1), 1, Integer::sum);
+                List<String> wanted = choices(stack);
+                if (!wanted.isEmpty()) weights.merge(single ? wanted.get(0) : wanted.get(wanted.size() - 1), 1, Integer::sum);
             }
             weights.forEach((key, weight) -> candidates.add(new Candidate(storage, key, weight)));
         }
@@ -108,9 +129,10 @@ class Planner {
         for (Candidate candidate : candidates) {
             if (candidate.storage.key != null) continue;
 
-            // A key whose stacks all have somewhere to go already does not need a second storage.
+            // A key whose stacks all have somewhere to fit does not need a second storage.
             boolean needed = candidate.storage.slots.stream().map(Slot::getStack)
-                .anyMatch(stack -> !stack.isEmpty() && keys.apply(stack).contains(candidate.key) && destinations(storages, stack).isEmpty());
+                .anyMatch(stack -> !stack.isEmpty() && choices(stack).contains(candidate.key)
+                    && destinations(storages, stack).stream().noneMatch(storage -> room(storage.slots, stack) > 0));
             if (needed) give(storages, candidate.storage, candidate.key);
         }
     }
@@ -121,25 +143,28 @@ class Planner {
         storage.fresh = true;
     }
 
-    /** Stacks per key that the current destinations could not take, simulating every pending move. */
-    private Map<String, Integer> leftovers(List<? extends Storage> storages, List<ItemStack> personal) {
+    /**
+     * Stacks per key that the current destinations could not take, simulating every pending move.
+     * A slot is only counted free once its whole stack has somewhere to go.
+     */
+    private Map<String, List<ItemStack>> leftovers(List<? extends Storage> storages, List<ItemStack> personal) {
+        record Pending(ItemStack stack, Storage from, int slot) {}
         Map<Storage, List<ItemStack>> simulated = new IdentityHashMap<>();
-        List<ItemStack> pending = new ArrayList<>();
+        List<Pending> pending = new ArrayList<>();
 
         for (Storage storage : storages) {
-            List<ItemStack> kept = new ArrayList<>();
-            for (Slot slot : storage.slots) {
-                ItemStack stack = slot.getStack();
-                boolean stays = accepts(storage, stack);
-                kept.add(stays ? stack.copy() : ItemStack.EMPTY);
-                if (!stays && !stack.isEmpty()) pending.add(stack);
+            simulated.put(storage, new ArrayList<>(storage.slots.stream().map(slot -> slot.getStack().copy()).toList()));
+            if (storage.key == null) continue;
+            for (int i = 0; i < storage.slots.size(); i++) {
+                ItemStack stack = storage.slots.get(i).getStack();
+                if (!stack.isEmpty() && !accepts(storage, stack)) pending.add(new Pending(stack, storage, i));
             }
-            simulated.put(storage, kept);
         }
-        pending.addAll(personal);
+        personal.forEach(stack -> pending.add(new Pending(stack, null, 0)));
 
-        Map<String, Integer> leftovers = new HashMap<>();
-        for (ItemStack stack : pending) {
+        Map<String, List<ItemStack>> leftovers = new HashMap<>();
+        for (Pending move : pending) {
+            ItemStack stack = move.stack;
             int left = stack.getCount();
             for (Storage storage : destinations(storages, stack)) {
                 List<ItemStack> contents = simulated.get(storage);
@@ -157,9 +182,12 @@ class Planner {
                     }
                 }
             }
-            if (left > 0) {
-                List<String> wanted = keys.apply(stack);
-                leftovers.merge(wanted.get(wanted.size() - 1), 1, Integer::sum);
+            if (left == 0) {
+                if (move.from != null) simulated.get(move.from).set(move.slot, ItemStack.EMPTY);
+            }
+            else {
+                List<String> wanted = choices(stack);
+                if (!wanted.isEmpty()) leftovers.computeIfAbsent(wanted.get(wanted.size() - 1), key -> new ArrayList<>()).add(stack);
             }
         }
         return leftovers;

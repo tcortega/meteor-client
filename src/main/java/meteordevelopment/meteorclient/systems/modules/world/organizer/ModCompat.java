@@ -9,6 +9,8 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NbtCompound;
+import net.minecraft.nbt.NbtElement;
+import net.minecraft.nbt.NbtList;
 import net.minecraft.screen.ScreenHandler;
 
 import java.util.HashSet;
@@ -70,7 +72,10 @@ class ModCompat {
     /** Upgrades can move, consume or hand back items when the backpack closes, so any upgrade rules it out. */
     static boolean hasUpgrades(ItemStack backpack) {
         NbtCompound nbt = backpack.getNbt();
-        return nbt != null && !nbt.getCompound("Upgrades").getList("Items", 10).isEmpty();
+        if (nbt == null) return false;
+        // Empty upgrade slots may be saved as air entries.
+        NbtList items = nbt.getCompound("Upgrades").getList("Items", NbtElement.COMPOUND_TYPE);
+        return items.stream().anyMatch(item -> !((NbtCompound) item).getString("id").equals("minecraft:air"));
     }
 
     /** Opens the worn backpack, or the one in an inventory slot, the way the mod's own key does. */

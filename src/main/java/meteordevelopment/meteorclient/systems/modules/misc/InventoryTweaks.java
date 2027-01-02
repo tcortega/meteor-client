@@ -415,9 +415,9 @@ public class InventoryTweaks extends Module {
         return isActive() && buttons.get();
     }
 
-    /** Whether opening a container makes items move by themselves. */
-    public boolean movesItemsOnOpen() {
-        return isActive() && (autoSteal.get() || autoDump.get());
+    /** Whether items get moved or dropped without the player asking. */
+    public boolean movesItemsByItself() {
+        return isActive() && (autoSteal.get() || autoDump.get() || !autoDropItems.get().isEmpty());
     }
 
     public boolean mouseDragItemMove() {

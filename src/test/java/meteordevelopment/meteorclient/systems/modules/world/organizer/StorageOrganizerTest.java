@@ -11,6 +11,8 @@ import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.nbt.NbtCompound;
+import net.minecraft.nbt.NbtList;
 import net.minecraft.screen.slot.Slot;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -56,7 +58,7 @@ class StorageOrganizerTest {
     }
 
     private static Planner planner() {
-        return new Planner(stack -> Labels.keys(stack, categories));
+        return new Planner(stack -> Labels.keys(stack, categories), key -> true);
     }
 
     @Test
@@ -130,5 +132,45 @@ class StorageOrganizerTest {
         planner().assign(List.of(first, spare), List.of(of(Items.IRON_ORE, 5)));
         assertEquals("cat:ORES", spare.key);
         assertEquals(2, spare.ordinal);
+    }
+
+    @Test
+    void namesOnlyWhatFitsASignAndOnlyStorageThatTakesIt() {
+        Planner planner = new Planner(stack -> Labels.keys(stack, categories), key -> !key.startsWith("item:"));
+        Planner.Storage ore = storage(1, of(Items.IRON_ORE, 1));
+        planner.assign(List.of(ore), List.of());
+        assertEquals("cat:ORES", ore.key);
+
+        // The nearer empty storage refuses every item, as a shulker box refuses shulker boxes.
+        Planner.Storage refusing = storage(1);
+        SimpleInventory closed = new SimpleInventory(3);
+        refusing.slots.replaceAll(slot -> new Slot(closed, slot.getIndex(), 0, 0) {
+            @Override
+            public boolean canInsert(ItemStack stack) {
+                return false;
+            }
+        });
+        Planner.Storage spare = storage(2);
+        planner.assign(List.of(refusing, spare), List.of(of(Items.IRON_ORE, 1)));
+        assertNull(refusing.key);
+        assertEquals("cat:ORES", spare.key);
+    }
+
+    @Test
+    void readsAirOnlyUpgradeSlotsAsNoUpgrades() {
+        assertFalse(ModCompat.hasUpgrades(backpack("minecraft:air")));
+        assertTrue(ModCompat.hasUpgrades(backpack("travelersbackpack:tanks_upgrade")));
+    }
+
+    private static ItemStack backpack(String upgrade) {
+        NbtCompound item = new NbtCompound();
+        item.putString("id", upgrade);
+        NbtList items = new NbtList();
+        items.add(item);
+        NbtCompound upgrades = new NbtCompound();
+        upgrades.put("Items", items);
+        ItemStack stack = of(Items.LEATHER, 1);
+        stack.getOrCreateNbt().put("Upgrades", upgrades);
+        return stack;
     }
 }

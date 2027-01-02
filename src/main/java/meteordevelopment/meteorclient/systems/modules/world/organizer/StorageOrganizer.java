@@ -53,9 +53,8 @@ public class StorageOrganizer extends Module {
 
     final Setting<Boolean> depositBackpack = sgGeneral.add(new BoolSetting.Builder()
         .name("deposit-backpack")
-        .description("Stores the contents of your Traveler's Backpack. Needs deposit-inventory.")
+        .description("Stores the contents of your Traveler's Backpack.")
         .defaultValue(false)
-        .visible(depositInventory::get)
         .build()
     );
 
@@ -93,10 +92,19 @@ public class StorageOrganizer extends Module {
         super(Categories.World, "storage-organizer", "Sorts nearby storage by item or type and labels it with signs, once per activation.");
     }
 
+    /** Local storage whose menu the round knows. Anything else is never opened. */
     static boolean isSupported(Block block) {
-        if (block == Blocks.CHEST || block == Blocks.BARREL || block instanceof ShulkerBoxBlock) return true;
         Identifier id = Registries.BLOCK.getId(block);
-        return id.getNamespace().equals("ironchests") && IRON_CHESTS.matcher(id.getPath()).matches();
+        String path = id.getPath();
+        return switch (id.getNamespace()) {
+            case "minecraft" -> block == Blocks.CHEST || block == Blocks.BARREL || block instanceof ShulkerBoxBlock;
+            case "ironchests" -> IRON_CHESTS.matcher(path).matches();
+            case "ae2" -> path.equals("sky_stone_chest") || path.equals("smooth_sky_stone_chest");
+            case "betterend", "betternether" -> path.equals("chest_of_drawers")
+                || path.endsWith("_chest") && !path.contains("trapped") && block instanceof ChestBlock
+                || path.endsWith("_barrel") && block instanceof BarrelBlock;
+            default -> false;
+        };
     }
 
     @Override
