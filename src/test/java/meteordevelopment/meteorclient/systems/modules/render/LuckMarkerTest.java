@@ -50,6 +50,22 @@ class LuckMarkerTest {
         ));
     }
 
+    @Test
+    void reservesTheCornerOnlyWhenDrawingARarity() {
+        assertEquals(new LuckMarker.Layout(16, 0, false), LuckMarker.layout(14, 1, false, false));
+        assertEquals(new LuckMarker.Layout(11, 0, false), LuckMarker.layout(11, 1, false, true));
+        assertEquals(new LuckMarker.Layout(16, 5, false), LuckMarker.layout(12, 1, false, true));
+    }
+
+    @Test
+    void separatesPointsAndPercentagesAboveTheCount() {
+        assertEquals(new LuckMarker.Layout(16, 0, false), LuckMarker.layout(14, 2, false, false));
+        assertEquals(new LuckMarker.Layout(11, 0, true), LuckMarker.layout(14, 2, false, true));
+        assertEquals(new LuckMarker.Layout(11, 0, true), LuckMarker.layout(14, 2, true, true));
+        assertEquals(new LuckMarker.Layout(16, 0, false), LuckMarker.layout(24, 2, true, false));
+        assertEquals(new LuckMarker.Layout(11, 0, false), LuckMarker.layout(14, 1, true, true));
+    }
+
     private static List<String> labels(EntityAttributeModifier... modifiers) {
         return LuckMarker.labels(List.of(modifiers)).stream().map(Text::getString).toList();
     }
